@@ -1,0 +1,5116 @@
+/* =========================================================
+   第七病室 · 全景心理问卷
+   ---------------------------------------------------------
+   结构（两层原生滚动，各管一个轴；没有任何 JS 动画参与平移）：
+     #scroll-container.room-world（纵向滚动，scroll-snap-type: y mandatory）
+       ├─ 第一屏 .scroll-row
+       │    └─ #horizontal-scroll.scroll-track（横向滚动，scroll-snap-type: x mandatory）
+       │         #view-left（窗） / #view-center（床） / #view-right（门）
+       └─ 第二屏 #view-up.scroll-row（天花板拉线灯）
+     .questionnaire（固定问卷层，仅在「中间且未抬头」时可见）
+     .nav-arrows（底部视角按钮）
+     .ending（结局层）
+   状态：
+     body.view-left / .view-center / .view-right / .view-up → 只用于
+       显隐问卷与点亮当前按钮（滚动位置由浏览器管，JS 只读取）
+     body.lights-off → 整个 room-world 变暗（灯泡、四屏同步）
+     body.day-1 … .day-7 → 当前是第几天（只给 css/desktop.css 取值用）
+     body.is-briefing / .is-sleeping / .is-ending → 交班 / 过场 / 结局
+
+   ⚠️ 七天章节那一层（环境滤镜、DAY 徽标、护士交班、日间过场、
+      结局色调）全部在 css/desktop.css；本文件只管场景几何与视角。
+   ========================================================= */
+
+:root {
+  --white: #ffffff;
+  --ink: #16161a;
+  --ink-soft: #8b8d92;
+  --line: #e4e5e7;
+  --line-strong: #1b1b1f;
+  --door: #14151a;
+
+  /* 天花板与灯泡 */
+  --ceil-hi: #c5ccd4;
+  --ceil-mid: #bcc3cc;
+  --ceil-low: #98a1ab;
+  --bulb: #fef08a;
+  --bulb-core: #fffdf0;
+
+  /* 墙面与地面 */
+  --wall-top: #ecf0f3;
+  --wall-mid: #e4e9ee;
+  --wall-low: #d8dfe6;
+  --floor-top: #c7ced6;
+  --floor-low: #98a2ac;
+
+  /* 墙地交界线：所有立在地上的东西都对着它对齐 */
+  --ground: 70%;
+
+  /* ---------------------------------------------------------
+     左屏窗户尺寸（窗帘、窗台、窗帘杆、地面光池都跟着它算）
+     ---------------------------------------------------------
+     【比例锁】整组尺寸只有 --win-w 一个自变量，而且它是 px/clamp(px)：
+       --win-h   = --win-w × 1.25                → 永远 4:5
+       --curtain-w = 窗宽 × 0.3（52–104px 兜底）  → 帘宽永远跟着窗宽
+       --curtain-h = 窗高 + 离地 + 杆距           → 永远和窗户等高
+     窗口拉宽、拉高、拖成 21:9，都只是"整体换一档大小"，
+     绝不可能算出 400×300 这种被压扁的比例。
+
+     ⚠️ 不要再写 --win-w: 40vw 之类：宽度跟着视口百分比走，
+     只要高度还挂在 vh 上，两者不同步就会把窗拉成扁窗/瘦窗 ——
+     这正是这次要修的病根。
+     --------------------------------------------------------- */
+  --win-ratio: 1.25;                        /* 高 / 宽 = 5 / 4 */
+  --win-w: clamp(240px, 26vw, 360px);
+  --win-h: calc(var(--win-w) * var(--win-ratio));
+  /* 窗台离地高度：固定 px，不再用 vh（vh 会随窗口高度把窗顶顶穿） */
+  --win-lift: 44px;
+  /* 窗帘顶部高出窗顶的部分（给窗帘杆留位置） */
+  --rod-gap: 30px;
+  /* 窗帘宽度：只按"窗宽 × 0.3"推，两头夹在 52–104px。
+     它不是屏幕百分比：窗只有那几档固定宽度，帘也就只有那几档固定宽度，
+     窗变窄帘跟着收，永远不会出现"窄窗配一条胖帘"。
+     上下限用 px 兜底，任何视口下都不会被拉伸。 */
+  --curtain-w: clamp(52px, calc(var(--win-w) * 0.3), 104px);
+  /* 帘长 = 窗高 + 离地 + 杆距：帘子跟窗永远等高 */
+  --curtain-h: calc(var(--win-h) + var(--win-lift) + var(--rod-gap));
+
+  /* 门的宽度：门洞、门框、门扇都吃这一个数。
+     右屏的储物柜要按它来避让，所以提到这里；
+     改门宽时柜子会自动跟着让，不会撞上去。 */
+  --door-w: clamp(190px, 19vw, 300px);
+
+  --serif: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC",
+    "SimSun", "宋体", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei", "Helvetica Neue", sans-serif;
+
+  /* 屏幕平移已彻底移除曲线变量：左右/上下交给原生滚动 + scroll-snap。
+     这两个只服务问卷卡片的抬头淡出（固定层的小动画，不是全景平移），
+     与 JS 的 scrollTo 节奏没有任何配对关系。 */
+  --ease-view: cubic-bezier(0.25, 1, 0.5, 1);
+  --dur-view: 0.9s;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  /* 底色跟着墙面走：三屏接缝即使出现 1px 误差也不会闪白 */
+  background: #e7ebef;
+}
+
+body {
+  position: relative;
+  color: var(--ink);
+  font-family: var(--serif);
+  -webkit-font-smoothing: antialiased;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* =========================================================
+   全景世界：两层原生滚动 + scroll-snap
+   ---------------------------------------------------------
+   #scroll-container（同时带 .room-world）管上下：
+     视觉第一屏(top=0) = 天花板，第二屏(top=一屏) = 病房。
+     DOM 顺序保持原样（病房在前、天花板在后），只用 order 把天花板
+     排到上方 —— 这样抬头就是 scrollTop → 0，画面往上滚，
+     天花板从屏幕顶端压下来，而不是从底下升起来。
+   #horizontal-scroll 管左右：窗 / 床 / 门。
+   两条轴都由浏览器合成器平移：惯性、吸附、60/120fps 全原生。
+   JS 只调用 scrollTo() 并读回位置，不写 transform / transition。
+
+   ⚠️ 滚动容器绝不能 overflow:hidden 掉滚动轴：
+      滚动条要用 scrollbar-width:none 隐藏，不能靠 overflow 假装隐藏。
+      天花板也不再是 top:-100% 的绝对层，它就是纵向的第一屏。
+   ========================================================= */
+.scroll-container,
+.room-world {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #e7ebef;
+  /* 纵向两屏，初始停在下面那屏（病房）：scrollTop = 一屏高。
+     抬头 = 往上滚到 top:0，天花板从屏幕顶端降下来。 */
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scroll-snap-type: y mandatory;
+  overscroll-behavior: contain;
+  /* 隐藏滚动条但不关闭滚动 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  isolation: isolate;
+  /* 平移由浏览器合成器完成，这里只有灯光滤镜需要过渡。
+     逐条写死 property/duration/timing，绝不使用 transition:all ——
+     all 会把子级可能的 transform 变化也卷进同一条过渡，制造回弹。 */
+  transition-property: filter;
+  transition-duration: 0.45s;
+  transition-timing-function: ease;
+  transition-delay: 0s;
+}
+
+.scroll-container::-webkit-scrollbar,
+.scroll-track::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 纵向的每一屏：病房行 / 天花板。
+   flex 项必须写死一屏高，否则会被压缩，200vh 的滚动区就塌了。 */
+.scroll-row {
+  position: relative;
+  flex: 0 0 100%;
+  width: 100%;
+  height: 100%;
+  scroll-snap-align: start;
+}
+
+/* 天花板在 DOM 里排在病房后面，视觉上要挪到最上面。
+   order:-1 只改布局位置，不改 DOM 顺序与事件绑定。
+   ⚠️ 这里不能用 position:absolute; top:-100vh —— 绝对定位会把它从
+   滚动流里摘出去，200vh 的滚动区就只剩一屏，抬头根本无处可滚。
+   原生滚动方案下，"初始位置绝对"由 order + 100% flex-basis 保证：
+   它稳稳占住 top=0 那一屏，margin/padding 全部归零，不依赖视口计算。 */
+#view-up {
+  order: -1;
+  flex: 0 0 100%;
+  top: 0;
+  left: 0;
+  margin: 0;
+  padding: 0;
+}
+
+/* 横向轨道：三屏并排，原生横向滚动 + 吸附 */
+.scroll-track {
+  position: relative;
+  display: flex;
+  flex-wrap: nowrap;
+  width: 100%;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  /* 横向平移全是浏览器原生滚动，这里没有任何需要过渡的属性。
+     显式写 none，避免计算值落在默认的 all 上。 */
+  transition-property: none;
+  transition-duration: 0s;
+}
+
+/* ---------- 单个场景 ---------- */
+.scene-view {
+  position: relative;
+  flex: 0 0 100vw;
+  width: 100vw;
+  height: 100%;
+  background: #e7ebef;
+  overflow: hidden;
+  /* 每个场景都是一格吸附点：手指一松，浏览器自己对齐。 */
+  scroll-snap-align: start;
+  /* 场景本身内容变化关在自己的盒子里，不引发房间外层重排；
+     不再手动 translateZ / will-change —— 原生滚动自己会合成。 */
+  contain: layout paint;
+}
+
+/* 墙面：上亮下沉，靠地面处压暗，墙才算立起来 */
+.wall {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: calc(100% - var(--ground));
+  background:
+    radial-gradient(120% 78% at 50% 14%, rgba(255, 255, 255, 0.8) 0%, rgba(255, 255, 255, 0) 62%),
+    linear-gradient(180deg, var(--wall-top) 0%, var(--wall-mid) 46%, var(--wall-low) 100%);
+}
+
+/* 墙脚的一道暗部，让踢脚线有落影 */
+.wall::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 16%;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(24, 34, 48, 0) 0%, rgba(24, 34, 48, 0.1) 100%);
+}
+
+/* 地面：从墙脚往画面下方逐渐变暗，形成远近 */
+.floor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--ground);
+  bottom: 0;
+  background:
+    linear-gradient(180deg, rgba(24, 34, 48, 0.14) 0%, rgba(24, 34, 48, 0.04) 7%, rgba(24, 34, 48, 0) 20%),
+    radial-gradient(116% 52% at 50% 0%, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0) 58%),
+    linear-gradient(180deg, var(--floor-top) 0%, #bcc4cc 28%, #adb6c0 66%, var(--floor-low) 100%);
+}
+
+/* 踢脚线：墙与地之间那条 14px 的白边，是"立在地上"的关键 */
+.floor::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -14px;
+  height: 14px;
+  z-index: 2;
+  background: linear-gradient(180deg, #f7f9fb 0%, #e9edf1 52%, #dbe1e7 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 rgba(30, 42, 58, 0.14),
+    0 2px 4px -2px rgba(24, 34, 48, 0.3);
+  pointer-events: none;
+}
+
+/* 窗光落在左屏地面上（宽度跟着窗走，屏幕再宽也不会摊成一整条） */
+#view-left .floor::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: calc(var(--win-w) * 1.75);
+  height: 78%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.14) 46%, rgba(255, 255, 255, 0) 100%);
+  /* 去掉 16px 全面积模糊：渐变本身已经够柔，模糊层只会拖慢合成 */
+  /* 透视梯形：靠墙一端窄（≈窗宽），向玩家一端展开变宽；颜色与柔和度沿用原渐变 */
+  clip-path: polygon(18% 0%, 82% 0%, 100% 100%, 0% 100%);
+}
+
+/* 门的落地接触阴影 */
+#view-right .floor::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -6px;
+  width: clamp(240px, 26vw, 400px);
+  height: 44px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  background: radial-gradient(50% 100% at 50% 0%, rgba(14, 22, 34, 0.5) 0%, rgba(14, 22, 34, 0.2) 46%, rgba(14, 22, 34, 0) 78%);
+  filter: blur(3px);
+}
+
+/* 极细颗粒，避免大面积渐变过于"干净" */
+.scene-view::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.28;
+  background-image: radial-gradient(rgba(0, 0, 0, 0.05) 0.5px, transparent 0.6px);
+  background-size: 3px 3px;
+}
+
+/* 场景小标签（可删） */
+.scene-tag {
+  position: absolute;
+  left: 28px;
+  bottom: 26px;
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 10px;
+  letter-spacing: 0.4em;
+  color: rgba(86, 96, 110, 0.34);
+  z-index: 2;
+}
+
+/* =========================================================
+   左屏：病房窗户 + 半透明窗帘（纯 CSS，无图片素材）
+   ========================================================= */
+
+/* 左屏墙面：窗周围被窗外光洗亮一点，四角更沉 */
+#view-left .wall {
+  background:
+    radial-gradient(44% 40% at 50% 40%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0) 72%),
+    radial-gradient(120% 78% at 50% 12%, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0) 60%),
+    linear-gradient(180deg, #edf1f4 0%, #e6eaef 48%, #dbe1e8 100%);
+}
+
+/* ---------- 窗洞 ---------- */
+/* 用 bottom 定位，窗台永远离地一段固定距离，不会陷进地板。
+   宽高都来自 --win-w（px），aspect-ratio 再上第二道锁：
+   就算以后有人只改了宽度，浏览器也会按 4:5 推出高度。 */
+.window {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - var(--ground) + var(--win-lift));
+  transform: translateX(-50%);
+  width: var(--win-w);
+  height: var(--win-h);
+  aspect-ratio: 4 / 5;
+  z-index: 2;
+  /* 不再给整扇窗加 40px 的 drop-shadow：大面积发光会在滚动时反复重绘。
+     窗框自身的 inset 阴影已经足够交代厚度。 */
+}
+
+/* 铝合金窗框：明显比墙和玻璃低一档，轮廓才立得住。
+   这里不另写宽高：inset: 0 让窗框严格贴着 .window 的四边，
+   外形比例由父级那把 4:5 的锁决定，窗框自己没有机会变形。 */
+.window-frame {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background: linear-gradient(
+    180deg,
+    #e3e9ef 0%,
+    #d3dbe3 52%,
+    #bec8d2 100%
+  );
+  box-shadow:
+    0 0 0 1px #a9b4bf,
+    0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.6),
+    inset 0 2px 6px rgba(22, 30, 42, 0.14),
+    inset 0 0 26px rgba(22, 30, 42, 0.1);
+}
+
+/* 玻璃：窗外惨白的光，整块比墙面更亮。
+   inset:14px + overflow:hidden 让它自己成为一个裁切盒 ——
+   里面的 .window-ghost 不需要 position:relative 的父级再补一层，
+   窗户人影放大到贴脸时会被玻璃四边齐平切掉，正好是"贴在玻璃上"。
+   叠层顺序（同在一个层叠上下文里，靠 z-index 排）：
+     ::before 水汽雾面 1 → .window-ghost 人影 2 → ::after 室内反光 3
+   人影夹在两层玻璃之间，才像"玻璃外面站着个人"，而不是贴纸。 */
+.window-glass {
+  position: absolute;
+  inset: 14px;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      118% 104% at 50% 2%,
+      #ffffff 0%,
+      #fdfeff 34%,
+      #f0f5fa 74%,
+      #e5ecf4 100%
+    );
+  box-shadow:
+    inset 0 0 24px rgba(120, 142, 165, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+/* 水汽、雾带与玻璃细纹 */
+.window-glass::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.55;
+  background-image:
+    radial-gradient(
+      72% 30% at 50% 66%,
+      rgba(255, 255, 255, 0.85) 0%,
+      rgba(255, 255, 255, 0) 100%
+    ),
+    repeating-linear-gradient(
+      96deg,
+      rgba(255, 255, 255, 0.5) 0 1px,
+      rgba(255, 255, 255, 0) 1px 22px
+    );
+}
+
+/* 室内落在玻璃上的反光条 */
+.window-glass::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background: linear-gradient(
+    116deg,
+    rgba(255, 255, 255, 0.9) 0%,
+    rgba(255, 255, 255, 0.35) 12%,
+    rgba(255, 255, 255, 0) 34%
+  );
+}
+
+/* 窗外掠过的影子（left_sound 时触发） */
+.passer {
+  position: absolute;
+  top: -10%;
+  bottom: -10%;
+  left: 0;
+  width: 55%;
+  opacity: 0;
+  transform: translateX(-150%);
+  background: radial-gradient(
+    55% 60% at 50% 50%,
+    rgba(26, 32, 40, 0.3) 0%,
+    rgba(26, 32, 40, 0) 72%
+  );
+  filter: blur(10px);
+}
+
+/* 十字窗棂 */
+.window-cross-h {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  top: 50%;
+  height: 10px;
+  transform: translateY(-50%);
+  background: linear-gradient(180deg, #dde4eb 0%, #ccd5de 55%, #b9c3ce 100%);
+  box-shadow:
+    0 -1px 0 rgba(255, 255, 255, 0.7),
+    0 1px 3px rgba(22, 30, 42, 0.28);
+}
+
+.window-cross-v {
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: 50%;
+  width: 10px;
+  transform: translateX(-50%);
+  background: linear-gradient(90deg, #dde4eb 0%, #ccd5de 55%, #b9c3ce 100%);
+  box-shadow:
+    -1px 0 0 rgba(255, 255, 255, 0.7),
+    1px 0 3px rgba(22, 30, 42, 0.24);
+}
+
+/* 窗把手 */
+.window-latch {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 30px;
+  height: 8px;
+  transform: translate(-50%, -50%);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #dfe3e8 0%, #bcc2ca 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 1px 2px rgba(22, 30, 42, 0.22);
+  z-index: 2;
+}
+
+/* 窗台 */
+.window-sill {
+  position: absolute;
+  left: -22px;
+  right: -22px;
+  bottom: -18px;
+  height: 15px;
+  border-radius: 2px 2px 3px 3px;
+  background: linear-gradient(180deg, #e6ecf2 0%, #d5dde5 58%, #bfc9d3 100%);
+  box-shadow:
+    0 -1px 0 #b7c1cc,
+    0 1px 0 rgba(255, 255, 255, 0.8),
+    0 16px 26px -12px rgba(22, 30, 42, 0.5);
+  z-index: 3;
+}
+
+/* 玻璃震颤（只动 X，保持 bottom 定位不被破坏） */
+@keyframes window-shake {
+  0% { transform: translateX(-50%) translate3d(0, 0, 0); }
+  20% { transform: translateX(-50%) translate3d(-2px, 1px, 0); }
+  40% { transform: translateX(-50%) translate3d(2px, -1px, 0); }
+  60% { transform: translateX(-50%) translate3d(-1px, -2px, 0); }
+  80% { transform: translateX(-50%) translate3d(1px, 1px, 0); }
+  100% { transform: translateX(-50%) translate3d(0, 0, 0); }
+}
+
+@keyframes passer-run {
+  0% { opacity: 0; transform: translateX(-150%); }
+  15% { opacity: 1; }
+  85% { opacity: 0.85; }
+  100% { opacity: 0; transform: translateX(240%); }
+}
+
+.window.is-rattling {
+  animation: window-shake 0.5s steps(8, end);
+}
+
+.window.is-rattling .passer {
+  animation: passer-run 0.95s ease-out;
+}
+
+/* =========================================================
+   窗帘：从窗帘杆垂到地面，只压住窗框边缘
+   ---------------------------------------------------------
+   宽度 = --curtain-w（窗宽 × 0.3，夹在 52–104px）；
+   高度 = --curtain-h（窗高 + 离地 + 杆距）。
+   两个数都不吃 % / vh，所以帘子永远不会被拉成"胖帘"或"细线"，
+   也不会比窗户高出或短出一截 —— 帘顶永远在杆下，帘脚永远落地。
+   ========================================================= */
+
+/* 窗帘杆：一根细金属杆，横跨窗与两片帘 */
+.curtain-rod {
+  position: absolute;
+  left: calc(50% - var(--win-w) / 2 - var(--curtain-w) - 12px);
+  right: calc(50% - var(--win-w) / 2 - var(--curtain-w) - 12px);
+  bottom: calc(100% - var(--ground) + var(--curtain-h) + 2px);
+  height: 7px;
+  z-index: 5;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #e2e7ec 0%, #bcc3cb 44%, #98a1aa 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 5px 9px -6px rgba(20, 30, 44, 0.55);
+}
+
+/* 杆两端的球头 */
+.curtain-rod::before,
+.curtain-rod::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #f1f4f7 0%, #b4bbc3 54%, #7d868f 100%);
+}
+
+.curtain-rod::before {
+  left: -5px;
+}
+
+.curtain-rod::after {
+  right: -5px;
+}
+
+.curtain {
+  position: absolute;
+  /* 垂到地面上方 6px：落地帘，不是悬空的布 */
+  bottom: calc(100% - var(--ground) + 6px);
+  height: var(--curtain-h);
+  width: var(--curtain-w);
+  z-index: 4;
+  pointer-events: none;
+  background-color: rgba(246, 248, 250, 0.9);
+  background-image:
+    /* 上亮下沉：布挂在杆上，下摆总是更沉 */
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.4) 0%,
+      rgba(255, 255, 255, 0.06) 16%,
+      rgba(120, 140, 162, 0.04) 62%,
+      rgba(120, 140, 162, 0.16) 100%
+    ),
+    /* 底部折边：暗—亮—暗，布才有厚度 */
+    linear-gradient(
+      180deg,
+      rgba(132, 150, 170, 0) calc(100% - 13px),
+      rgba(132, 150, 170, 0.22) calc(100% - 12px),
+      rgba(255, 255, 255, 0.78) calc(100% - 6px),
+      rgba(132, 150, 170, 0.14) 100%
+    ),
+    /* 布面：靠窗一侧被光穿透更白，外侧收一点冷灰 */
+    linear-gradient(
+      90deg,
+      rgba(224, 231, 239, 0.96) 0%,
+      rgba(242, 246, 249, 0.93) 32%,
+      rgba(251, 252, 254, 0.92) 64%,
+      rgba(214, 223, 232, 0.96) 100%
+    );
+  /* 去掉 backdrop-filter：窗帘每帧都在摆动，实时模糊会让 GPU 反复重算
+     背后的整块画面，是平移掉帧的主因。背景本身已是半透明渐变，
+     去掉后肉眼几乎看不出差别；阴影扩散也收紧，缩小重绘面积。 */
+  box-shadow:
+    0 0 14px rgba(20, 30, 45, 0.12),
+    0 12px 18px -16px rgba(20, 30, 45, 0.42);
+  /* will-change / backface-visibility 已全部移除：原生滚动自行分配合成层 */
+}
+
+/* 竖向褶皱：两层不同周期叠在一起，才不会像肋板 */
+.curtain-fold {
+  position: absolute;
+  inset: 0;
+  /* 褶皱层不再手动预留合成层：will-change 全清，交给浏览器按需合成 */
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(128, 148, 170, 0) 0px,
+      rgba(128, 148, 170, 0.05) 12px,
+      rgba(255, 255, 255, 0.46) 30px,
+      rgba(128, 148, 170, 0.055) 46px,
+      rgba(128, 148, 170, 0) 62px
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(128, 148, 170, 0) 0px,
+      rgba(128, 148, 170, 0.03) 9px,
+      rgba(255, 255, 255, 0.26) 21px,
+      rgba(128, 148, 170, 0) 40px
+    );
+  animation: curtain-shift 14s ease-in-out infinite alternate;
+}
+
+/* 外侧（远离窗的一面）略暗一点，布才有体积 */
+.curtain-fold::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 26%;
+  pointer-events: none;
+}
+
+.curtain-left .curtain-fold::before {
+  left: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(176, 190, 208, 0.42) 0%,
+    rgba(176, 190, 208, 0.1) 58%,
+    rgba(176, 190, 208, 0) 100%
+  );
+}
+
+.curtain-right .curtain-fold::before {
+  right: 0;
+  background: linear-gradient(
+    270deg,
+    rgba(176, 190, 208, 0.42) 0%,
+    rgba(176, 190, 208, 0.1) 58%,
+    rgba(176, 190, 208, 0) 100%
+  );
+}
+
+/* 内侧布边：折痕的暗-亮-暗三层，布才不会像一张塑料板 */
+.curtain-fold::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 13px;
+  background: linear-gradient(
+    90deg,
+    rgba(150, 166, 184, 0.03) 0%,
+    rgba(150, 166, 184, 0.28) 38%,
+    rgba(255, 255, 255, 0.96) 72%,
+    rgba(196, 208, 222, 0.45) 100%
+  );
+}
+
+/* 顶部挂在杆上的收拢阴影 */
+.curtain::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 12%;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(110, 130, 152, 0.24) 0%,
+    rgba(110, 130, 152, 0.06) 48%,
+    rgba(110, 130, 152, 0) 100%
+  );
+}
+
+.curtain-left {
+  /* 右边缘压住窗框 30px，刚好“搭”在窗上 */
+  left: calc(50% - var(--win-w) / 2 - var(--curtain-w) + 30px);
+  transform-origin: 22% 0;
+  animation: curtain-sway-left 9s ease-in-out infinite alternate;
+}
+
+.curtain-right {
+  right: calc(50% - var(--win-w) / 2 - var(--curtain-w) + 30px);
+  transform-origin: 78% 0;
+  animation: curtain-sway-right 11s ease-in-out infinite alternate;
+}
+
+.curtain-left .curtain-fold::after {
+  right: -1px;
+}
+
+.curtain-right .curtain-fold::after {
+  left: -1px;
+  transform: scaleX(-1);
+}
+
+/* 轻柔飘动：不到 1 度的倾斜，靠下摆的重量把摆幅压住 */
+@keyframes curtain-sway-left {
+  0% {
+    transform: skewX(0deg) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: skewX(0.8deg) translate3d(2px, 0, 0);
+  }
+}
+
+@keyframes curtain-sway-right {
+  0% {
+    transform: skewX(0deg) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: skewX(-0.8deg) translate3d(-2px, 0, 0);
+  }
+}
+
+/* 褶皱自身也在极慢地流动，风感才不是整块布在平移 */
+@keyframes curtain-shift {
+  0% {
+    background-position-x: 0px;
+  }
+  100% {
+    background-position-x: 7px;
+  }
+}
+
+/* ---------------------------------------------------------
+   预留彩蛋：给窗帘加上 .ghost-behind-curtain
+   布面下方缝隙会慢慢渗出一个人形黑影
+   用法：document.querySelector(".curtain-left").classList.add("ghost-behind-curtain")
+   ========================================================= */
+.curtain.ghost-behind-curtain::after {
+  content: "";
+  position: absolute;
+  bottom: -1%;
+  width: 38%;
+  height: 64%;
+  pointer-events: none;
+  opacity: 0;
+  filter: blur(6px);
+  /* 头 + 肩身：两个椭圆叠出人形，脚部渐隐 */
+  background-image:
+    radial-gradient(
+      20% 11% at 50% 11%,
+      rgba(10, 12, 16, 0.62) 0%,
+      rgba(10, 12, 16, 0.4) 62%,
+      rgba(10, 12, 16, 0) 100%
+    ),
+    radial-gradient(
+      44% 40% at 50% 60%,
+      rgba(10, 12, 16, 0.56) 0%,
+      rgba(10, 12, 16, 0.3) 58%,
+      rgba(10, 12, 16, 0) 100%
+    );
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 78%,
+    rgba(0, 0, 0, 0.2) 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    #000 0%,
+    #000 78%,
+    rgba(0, 0, 0, 0.2) 100%
+  );
+  animation: ghost-behind 6s ease-in-out infinite;
+}
+
+.curtain-left.ghost-behind-curtain::after {
+  right: -9%;
+}
+
+.curtain-right.ghost-behind-curtain::after {
+  left: -9%;
+}
+
+@keyframes ghost-behind {
+  0%,
+  100% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  38% {
+    opacity: 0.85;
+  }
+  62% {
+    opacity: 0.55;
+  }
+  80% {
+    opacity: 0;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* =========================================================
+   左屏：窗边的床头柜（纯 CSS：木纹 / 台面 / 两层抽屉 / 拉手 / 落影）
+   ---------------------------------------------------------
+   摆放：底边钉在 --ground（墙地交界线）上，柜角会压住右帘的下摆
+   —— 这是正确的前后关系（柜子摆在窗前侧，帘子在柜子背后）。
+   所以 z-index 必须高过窗帘，否则半透明的布会把柜子洗白。
+   ========================================================= */
+.nightstand {
+  /* 【比例锁】柜子只有 --ns-w 一个自变量，高度由 13:9 乘出来。
+     以前 w 挂 vw、h 挂 vh，两把尺子不同步：屏幕一拉宽，
+     柜子就变成又扁又矮的木墩 —— 现在两者永远同源。
+     宽度也只跟窗户档位走（窗宽 × 0.3，夹在 52–112px），
+     不吃 vw/vh，所以换任何窗口尺寸，柜子和窗户的体量关系都不变。 */
+  --ns-w: clamp(52px, calc(var(--win-w) * 0.3), 112px);
+  --ns-h: calc(var(--ns-w) * 13 / 9);
+
+  position: absolute;
+  /* 从窗户右缘再往右让 42px：让到帘子外沿，柜角刚好压住帘边。
+     固定 px 而不是 6vw —— 屏幕再宽，柜子也不会飘到墙的另一头。 */
+  left: calc(50% + var(--win-w) / 2 + 42px);
+  bottom: calc(100% - var(--ground));
+  width: var(--ns-w);
+  height: var(--ns-h);
+  aspect-ratio: 9 / 13;
+  z-index: 6;
+  border-radius: 3px 3px 1px 1px;
+  background:
+    /* 木纹：极细的深浅竖条，远看是材质，近看才有纹路 */
+    repeating-linear-gradient(
+      93deg,
+      rgba(104, 82, 58, 0.055) 0 1px,
+      rgba(255, 255, 255, 0.045) 1px 4px
+    ),
+    /* 左上受光、右下入暗：柜子是个立方体，不是一块板 */
+    linear-gradient(154deg, #ded0bb 0%, #d3c3ac 44%, #c0ac92 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -2px 4px rgba(72, 56, 38, 0.3),
+    inset 1px 0 0 rgba(255, 255, 255, 0.24),
+    inset -1px 0 0 rgba(72, 56, 38, 0.2),
+    3px 4px 16px -5px rgba(22, 30, 42, 0.38);
+}
+
+/* 台面：比柜体宽出一点，前缘有一道厚度。
+   厚度用固定 px：柜子换档时台面不会忽厚忽薄。 */
+.nightstand::before {
+  content: "";
+  position: absolute;
+  left: -5%;
+  right: -5%;
+  top: -5px;
+  height: 6px;
+  border-radius: 2px 2px 1px 1px;
+  background: linear-gradient(180deg, #e9dfcd 0%, #d9c9b2 62%, #c7b399 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 2px 4px -2px rgba(70, 54, 36, 0.5);
+}
+
+/* 地面接触阴影：柜脚压在地板上的一小片暗，没有它就是浮空的 */
+.nightstand::after {
+  content: "";
+  position: absolute;
+  left: -18%;
+  right: -18%;
+  top: calc(100% - 1px);
+  height: 12px;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(
+    50% 100% at 50% 32%,
+    rgba(18, 28, 42, 0.42) 0%,
+    rgba(18, 28, 42, 0.16) 54%,
+    rgba(18, 28, 42, 0) 84%
+  );
+  filter: blur(2px);
+}
+
+/* 上层抽屉面板 */
+.nightstand .drawer {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 16%;
+  height: 30%;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #dacbb6 0%, #cebda5 58%, #c3af95 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    0 1px 2px -1px rgba(70, 54, 36, 0.42),
+    0 0 0 1px rgba(126, 104, 78, 0.18);
+}
+
+/* 下层抽屉：同一套做法，往下错一层 */
+.nightstand .drawer::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  top: calc(100% + 4px);
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #d6c6b0 0%, #cab9a1 58%, #bfab91 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 1px 2px -1px rgba(70, 54, 36, 0.4),
+    0 0 0 1px rgba(126, 104, 78, 0.16);
+}
+
+/* 上层拉手：一根细金属条 */
+.nightstand .drawer-handle {
+  position: absolute;
+  left: 50%;
+  top: 30%;
+  width: 34%;
+  max-width: 40px;
+  height: 3px;
+  transform: translateX(-50%);
+  border-radius: 2px;
+  background: linear-gradient(180deg, #b0b5bc 0%, #83898f 48%, #5f656b 100%);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.45),
+    0 1px 2px rgba(46, 38, 28, 0.5);
+}
+
+/* 下层拉手：用柜高算偏移，柜子缩放时跟着走，不会飘到别处 */
+.nightstand .drawer-handle::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + var(--ns-h) * 0.31);
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #b0b5bc 0%, #83898f 48%, #5f656b 100%);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.45),
+    0 1px 2px rgba(46, 38, 28, 0.5);
+}
+
+/* =========================================================
+   中屏：病床（近景床尾，从画面底边切进来）
+   ---------------------------------------------------------
+   问卷挡住了大半张床，能看见的只有最近这一截被面；
+   枕头、护栏、床架都在这段取景之外，隐去免得变成几根游丝
+   ========================================================= */
+.bed {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  width: clamp(280px, 46vw, 620px);
+  height: 12vh;
+  z-index: 1;
+}
+
+/* 被面：一条从画面底边拱起来的弧，像被子而不是一块白板 */
+.bed-head {
+  position: absolute;
+  inset: 0;
+  border-radius: 50% 50% 0 0 / 22px 22px 0 0;
+  background:
+    radial-gradient(120% 160% at 50% 124%, #fbfcfd 0%, #eef3f7 56%, #dde6ed 100%);
+  box-shadow: 0 -16px 26px -20px rgba(20, 30, 40, 0.4);
+}
+
+/* 被单折边：只用一层很轻的暗，不做硬线 */
+.bed-head::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 56%;
+  bottom: 0;
+  background: linear-gradient(180deg, rgba(206, 217, 227, 0) 0%, rgba(198, 211, 222, 0.5) 100%);
+}
+
+.bed-pillow,
+.bed-rail,
+.bed-frame {
+  display: none;
+}
+
+/* =========================================================
+   中屏：墙上的挂钟（挂在床头上方，永远压在 iPad 背后）
+   ---------------------------------------------------------
+   卡片是 min(900px, 80vw) × 66vh 居中，屏幕再高也顶到中上部，
+   所以钟只能贴着屏幕上沿挂，尺寸按屏高走（7vh ≈ 真实病房 28cm 的钟）。
+   z-index: 1 —— 低于问卷层（.questionnaire 是 z-index: 30），
+   任何情况下都不会压住选项、不会挡住点击。
+   ========================================================= */
+.wall-clock {
+  position: absolute;
+  left: 50%;
+  top: clamp(8px, 2.6vh, 30px);
+  transform: translateX(-50%);
+  /* 单独抽成变量：坠落动画要把 top 直接算到地面线上，不能重复写 clamp */
+  --clock-size: clamp(58px, 8.4vh, 118px);
+  width: var(--clock-size);
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  /* 和床同级但更低：让最上层那层颗粒噪点也能盖到钟面上，
+     不然它会是整面墙里唯一"过于干净"的东西 */
+  z-index: 0;
+  /* 表壳：一圈略深的金属边 */
+  border: clamp(2px, 0.38vh, 4px) solid #575e66;
+  background:
+    radial-gradient(circle at 34% 26%, #ffffff 0%, #f8fafb 40%, #eaeef1 76%, #d7dde3 100%);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.75),
+    0 8px 18px -6px rgba(20, 30, 42, 0.42),
+    inset 0 0 14px rgba(58, 74, 92, 0.14);
+}
+
+/* 表盘：只是一个坐标容器，指针都长在它上面 */
+.clock-face {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+/* 12 道刻度：conic 铺满一圈，再用 mask 只留外环那一段 */
+.clock-face::before {
+  content: "";
+  position: absolute;
+  inset: 3%;
+  border-radius: 50%;
+  background: repeating-conic-gradient(
+    from -0.9deg,
+    rgba(58, 66, 76, 0.92) 0 1.8deg,
+    rgba(58, 66, 76, 0) 1.8deg 30deg
+  );
+  /* ⚠️ 一定要 closest-side：默认 farthest-corner 在方框上算出的半径
+     比盘子还大一圈，刻度要么铺满整盘、要么被裁得一点不剩。 */
+  -webkit-mask-image: radial-gradient(circle closest-side, rgba(0, 0, 0, 0) 0 74%, #000 74% 100%);
+  mask-image: radial-gradient(circle closest-side, rgba(0, 0, 0, 0) 0 74%, #000 74% 100%);
+}
+
+/*
+  秒针：每一步跳 6°，60 秒走一圈 —— 这里只是在走，
+  以后要让钟"停摆 / 倒转"，把这个 animation 换掉或加 class 覆盖即可。
+*/
+.clock-face::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 50%;
+  width: 1.5px;
+  height: 46%;
+  transform-origin: bottom center;
+  background: linear-gradient(180deg, #b04a43 0%, #8d322c 100%);
+  transform: translateX(-50%) rotate(0deg);
+  animation: clock-tick 60s steps(60) infinite;
+  z-index: 2;
+}
+
+@keyframes clock-tick {
+  to {
+    transform: translateX(-50%) rotate(360deg);
+  }
+}
+
+/* 指针共同的部分：都从盘心往上长，绕盘心转 */
+.clock-hand {
+  position: absolute;
+  left: 50%;
+  bottom: 50%;
+  transform-origin: bottom center;
+  border-radius: 1px;
+  background: linear-gradient(180deg, #414851 0%, #23282f 100%);
+  z-index: 2;
+}
+
+/* 1:30 —— 时针停在 1 与 2 之间，分针压在 6 点上 */
+.hour-hand {
+  width: clamp(2.5px, 0.42vh, 4px);
+  height: 30%;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.minute-hand {
+  width: clamp(1.5px, 0.26vh, 2.5px);
+  height: 42%;
+  transform: translateX(-50%) rotate(180deg);
+}
+
+/* 盘心的轴帽 */
+.clock-center {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: clamp(4px, 0.9vh, 8px);
+  height: clamp(4px, 0.9vh, 8px);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 30%, #4a525c 0%, #1c2127 76%, #0b0e12 100%);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
+  z-index: 3;
+}
+
+/* 表盘玻璃那道斜光：盖在所有指针之上，才有"隔着玻璃看"的感觉 */
+.wall-clock::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 4;
+  background:
+    linear-gradient(
+      146deg,
+      rgba(255, 255, 255, 0.34) 0%,
+      rgba(255, 255, 255, 0.1) 22%,
+      rgba(255, 255, 255, 0) 42%
+    ),
+    radial-gradient(
+      120% 120% at 30% 10%,
+      rgba(255, 255, 255, 0.2) 0%,
+      rgba(255, 255, 255, 0) 44%
+    );
+}
+
+/* =========================================================
+   上屏：天花板 + 一拉即灭的灯绳
+   ---------------------------------------------------------
+   这一屏不做墙地分割：只靠石膏板拼缝、灯位的光池和四角压暗，
+   让"抬头"这一格立在天花板上。灯是整个病房唯一的光源，
+   拉一下灯绳 → body.lights-off → 四屏一起陷进黑暗。
+   ========================================================= */
+#view-up {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background:
+    /* 四角压暗：越靠画面边缘，天花板越暗 */
+    radial-gradient(130% 108% at 50% 44%, rgba(18, 28, 42, 0) 30%, rgba(18, 28, 42, 0.38) 100%),
+    /* 灯正下方那一小片被照亮的地方 */
+    radial-gradient(30% 24% at 50% 46%, rgba(255, 246, 214, 0.34) 0%, rgba(255, 246, 214, 0) 78%),
+    linear-gradient(168deg, var(--ceil-hi) 0%, #c3cad2 30%, var(--ceil-mid) 64%, var(--ceil-low) 100%);
+}
+
+/* 石膏板拼缝：暗线旁边补一道亮边，板才有厚度，不像一张纯色纸 */
+#view-up::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  opacity: 0.6;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.55) 0 1px,
+      rgba(96, 108, 122, 0.2) 1px 2px,
+      rgba(96, 108, 122, 0) 2px 26vh
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.45) 0 1px,
+      rgba(96, 108, 122, 0.17) 1px 2px,
+      rgba(96, 108, 122, 0) 2px 26vw
+    );
+}
+
+/* ---------- 吸顶灯：圆玻璃罩 + 罩子里那颗灯泡 ---------- */
+.ceiling-light {
+  position: relative;
+  z-index: 3;
+  width: clamp(112px, 14vw, 188px);
+  height: clamp(112px, 14vw, 188px);
+  border-radius: 50%;
+  background:
+    /* 罩心透出来的光：抬头看灯，最亮的是罩子正中 */
+    radial-gradient(
+      circle at 50% 47%,
+      rgba(255, 252, 232, 0.98) 0%,
+      rgba(255, 247, 205, 0.62) 26%,
+      rgba(252, 248, 226, 0.3) 48%,
+      rgba(238, 243, 248, 0.14) 64%,
+      rgba(255, 255, 255, 0) 74%
+    ),
+    /* 玻璃罩本体：中间薄、边缘厚，所以中心透光、外圈发灰 */
+    radial-gradient(
+      circle at 50% 50%,
+      #fdfbf2 0%,
+      #f4f2e6 32%,
+      #e2e6ea 54%,
+      #c9d0d8 72%,
+      #b0b9c3 88%,
+      #99a5b0 100%
+    );
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.62),
+    inset 0 0 22px rgba(120, 135, 152, 0.22),
+    inset 0 -8px 18px rgba(56, 72, 90, 0.2),
+    0 10px 24px -10px rgba(20, 30, 44, 0.4);
+}
+
+/* 灯泡洒在天花板上的一圈暖光（关灯时整体灭掉） */
+.ceiling-light::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: clamp(300px, 44vw, 620px);
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(
+    closest-side,
+    rgba(255, 240, 178, 0.4) 0%,
+    rgba(255, 240, 178, 0.17) 36%,
+    rgba(255, 240, 178, 0.05) 64%,
+    rgba(255, 240, 178, 0) 100%
+  );
+  transition: opacity 0.45s ease;
+}
+
+/* 金属压边：罩子外沿那一圈，没有它就是个发光的圆片 */
+.ceiling-light::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  pointer-events: none;
+  border: 4px solid rgba(148, 159, 171, 0.9);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 6px 12px -6px rgba(20, 30, 44, 0.4),
+    0 14px 26px -10px rgba(20, 30, 44, 0.42);
+}
+
+/* 灯泡：罩子里那团亮芯。关灯后它就是一颗冷掉的玻璃球 */
+.light-bulb {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: clamp(42px, 4.2vw, 58px);
+  height: clamp(42px, 4.2vw, 58px);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  z-index: 3;
+  background: radial-gradient(
+    circle at 40% 36%,
+    #fffef8 0%,
+    #fff8d4 40%,
+    #fdefa6 72%,
+    #f6e279 100%
+  );
+  box-shadow:
+    0 0 16px rgba(255, 247, 196, 0.95),
+    0 0 36px rgba(253, 235, 150, 0.62),
+    0 0 68px 10px rgba(253, 232, 140, 0.26);
+  transition:
+    background 0.35s ease,
+    box-shadow 0.35s ease;
+}
+
+/* ---------- 灯绳 ---------- */
+.pull-cord {
+  position: absolute;
+  top: calc(100% - 4px);
+  left: 50%;
+  width: 2px;
+  /* 绳长单独存一个变量：拉绳动画改的是 height，圆环才不会被拉扁 */
+  --cord-h: clamp(104px, 14vh, 156px);
+  height: var(--cord-h);
+  transform: translateX(-50%);
+  transform-origin: top center;
+  background: linear-gradient(180deg, #6b7280 0%, #4b5563 58%, #3b4149 100%);
+  cursor: pointer;
+  z-index: 1;
+  touch-action: manipulation;
+  /* 极慢的微摆：屋里明明没有风 */
+  animation: cord-sway 16s ease-in-out infinite alternate;
+}
+
+/* 线只有 2px，能点到的范围得比线宽得多（透明，看不见） */
+.pull-cord::before {
+  content: "";
+  position: absolute;
+  left: -26px;
+  right: -26px;
+  top: -10px;
+  bottom: -28px;
+}
+
+.pull-cord:focus-visible {
+  outline: none;
+}
+
+/* 绳头的圆环 */
+.pull-ring {
+  position: absolute;
+  left: 50%;
+  bottom: -13px;
+  width: 17px;
+  height: 17px;
+  margin-left: -8.5px;
+  border: 2px solid #525a64;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 2px 5px rgba(20, 30, 44, 0.4);
+  transition:
+    border-color 0.22s ease,
+    box-shadow 0.22s ease;
+}
+
+.pull-cord:hover .pull-ring,
+.pull-cord:focus-visible .pull-ring {
+  border-color: #23272e;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.55),
+    0 0 14px rgba(200, 220, 250, 0.45);
+}
+
+/* 下拉—回弹：上端钉死在灯罩上，绳子被拉长，圆环跟着往下走 */
+@keyframes pullDown {
+  0% { height: var(--cord-h); }
+  45% { height: calc(var(--cord-h) + 46px); }
+  72% { height: calc(var(--cord-h) - 7px); }
+  100% { height: var(--cord-h); }
+}
+
+@keyframes cord-sway {
+  0% { transform: translateX(-50%) rotate(-0.5deg); }
+  100% { transform: translateX(-50%) rotate(0.5deg); }
+}
+
+.pull-cord.is-pulling {
+  animation: pullDown 0.42s cubic-bezier(0.3, 1.2, 0.4, 1);
+}
+
+/* =========================================================
+   右屏：门
+   ---------------------------------------------------------
+   门用 bottom 定位，门底正好压在踢脚线上，不再浮在半空
+   ========================================================= */
+.doorway {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - var(--ground));
+  top: auto;
+  transform: translateX(-50%);
+  width: var(--door-w);
+  height: clamp(320px, 54vh, 540px);
+  z-index: 2;
+}
+
+/* 门槛：门底的一条薄金属压条，把门"钉"在地面上 */
+.doorway::before {
+  content: "";
+  position: absolute;
+  left: -16px;
+  right: -16px;
+  bottom: -3px;
+  height: 5px;
+  z-index: 4;
+  border-radius: 1px;
+  pointer-events: none;
+  background: linear-gradient(180deg, #dbe1e7 0%, #b6bec7 52%, #99a3ad 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 3px 7px -3px rgba(16, 24, 36, 0.55);
+}
+
+/* 门洞：裁掉转出框外的部分，让开门像真的开在墙里 */
+.door-slot {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  perspective: 1700px;
+  background: #060607;
+  box-shadow: inset 0 0 26px rgba(0, 0, 0, 0.85);
+}
+
+/* 门后的黑 */
+.doorway-dark {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(120% 90% at 50% 40%, #0a0a0c 0%, #000000 62%);
+  box-shadow: inset 0 0 70px rgba(0, 0, 0, 1);
+}
+
+/* 门扇：深炭灰，左上有一道被窗光擦过的弱高光 */
+.door {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  transform: rotateY(0deg);
+  background:
+    linear-gradient(148deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.03) 24%, rgba(255, 255, 255, 0) 50%),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.014) 0 1px, rgba(0, 0, 0, 0.018) 1px 3px),
+    linear-gradient(162deg, #2b2e35 0%, #22252a 46%, #15171b 100%);
+  box-shadow:
+    inset -1px 0 0 rgba(255, 255, 255, 0.08),
+    inset 1px 0 0 rgba(255, 255, 255, 0.06),
+    /* 门底贴地的一段暗部 */
+    inset 0 -22px 26px -22px rgba(0, 0, 0, 0.95);
+  transition: transform 3.4s cubic-bezier(0.22, 0.8, 0.25, 1);
+}
+
+/* 门板凹槽 */
+.door-panel {
+  position: absolute;
+  left: 16%;
+  right: 16%;
+  top: 10%;
+  bottom: 12%;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 2px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    inset 0 0 30px rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+/* 门把手 */
+.door-handle {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  width: 9px;
+  height: 34px;
+  transform: translateY(-50%);
+  border-radius: 6px;
+  background: linear-gradient(180deg, #9a9ca2 0%, #4a4c52 100%);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+/* 门框（白色墙套）：只在左右和上方，底部敞开到地面 */
+.door-frame {
+  position: absolute;
+  inset: -16px -16px 0 -16px;
+  border: 16px solid #f4f6f8;
+  border-bottom: 0;
+  box-shadow:
+    0 0 0 1px #dee3e9,
+    inset 0 0 0 1px rgba(255, 255, 255, 0.9),
+    /* 门套压在墙面上的投影 */
+    0 18px 40px -28px rgba(20, 30, 42, 0.55),
+    0 4px 10px -6px rgba(20, 30, 42, 0.22);
+  pointer-events: none;
+  z-index: 3;
+}
+
+/* =========================================================
+   右屏：门左侧的铁皮储物柜（纯 CSS：拉丝柜身 / 百叶通风口 / 门缝 / 拉手）
+   ---------------------------------------------------------
+   定位用 right 而不是 left：门是居中的，right 从门框左沿往外算，
+   屏幕再宽柜子也不会被推离门边，--door-w 一变它自动跟着让。
+   底边对齐 --ground，柜脚落在地面线上。
+   ========================================================= */
+.hospital-locker {
+  --lk-w: clamp(78px, 12.2vw, 190px);
+
+  position: absolute;
+  right: calc(50% + var(--door-w) / 2 + clamp(22px, 5vw, 96px));
+  bottom: calc(100% - var(--ground));
+  width: var(--lk-w);
+  /* 柜子是瘦高的：宽 : 高 ≈ 1 : 2.2，靠比例锁死，不用写死高度 */
+  aspect-ratio: 0.52;
+  z-index: 3;
+  border-radius: 2px 2px 1px 1px;
+  background:
+    /* 底部踢脚：柜脚总比柜身深一档，不然整只柜子像贴在墙上的一张纸 */
+    linear-gradient(
+      180deg,
+      rgba(44, 58, 74, 0) 0 95%,
+      rgba(44, 58, 74, 0.14) 95% 97.5%,
+      rgba(38, 50, 64, 0.3) 97.5% 100%
+    ),
+    /* 左右侧板：靠边一圈亮一线暗，柜子才有厚度 */
+    linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.5) 0 3%,
+      rgba(255, 255, 255, 0) 3% 92%,
+      rgba(62, 76, 92, 0.24) 92% 100%
+    ),
+    /* 竖向拉丝：一条亮一条灰，铁皮的"平而不素"就靠它 */
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.34) 0 1px,
+      rgba(132, 144, 158, 0.2) 1px 3px
+    ),
+    linear-gradient(170deg, #d7dde4 0%, #c7cfd7 40%, #aeb8c2 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(58, 72, 88, 0.24),
+    inset 1px 0 0 rgba(255, 255, 255, 0.6),
+    inset -1px 0 0 rgba(58, 72, 88, 0.16),
+    3px 5px 18px -6px rgba(22, 30, 42, 0.4);
+}
+
+/* 柜顶盖板：比柜身宽一点、亮一点，顶部才有厚度 */
+.hospital-locker::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  right: -5px;
+  top: clamp(-7px, -0.78vh, -4px);
+  height: clamp(4px, 0.55vh, 7px);
+  border-radius: 1px;
+  background: linear-gradient(180deg, #f8fafc 0%, #dfe4e9 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px -1px rgba(58, 72, 88, 0.45);
+}
+
+/* 地面接触阴影 */
+.hospital-locker::after {
+  content: "";
+  position: absolute;
+  left: -22%;
+  right: -22%;
+  top: calc(100% - 1px);
+  height: clamp(9px, 1.6vh, 17px);
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(
+    50% 100% at 50% 30%,
+    rgba(18, 28, 42, 0.45) 0%,
+    rgba(18, 28, 42, 0.18) 52%,
+    rgba(18, 28, 42, 0) 84%
+  );
+  filter: blur(2px);
+}
+
+/* 柜门：比柜身内缩一圈，四周留出机身的边 */
+.locker-door {
+  position: absolute;
+  inset: 4.5% 7%;
+  border: 1px solid rgba(122, 134, 148, 0.6);
+  border-radius: 1px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0) 34%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0) 66%, rgba(120, 134, 149, 0.16) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 0 10px rgba(78, 92, 108, 0.1);
+}
+
+/* 拉手：竖向的小把手，偏门轴的对侧 */
+.locker-door::before {
+  content: "";
+  position: absolute;
+  right: 12%;
+  top: 50%;
+  width: clamp(3px, 0.5vh, 5px);
+  height: 14%;
+  transform: translateY(-50%);
+  border-radius: 3px;
+  background: linear-gradient(180deg, #aab1b9 0%, #767d85 52%, #565d65 100%);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.32),
+    0 1px 3px rgba(40, 52, 66, 0.45);
+}
+
+/* 门牌：一块白色小标签，空白的 —— 上面什么都没写，才吓人 */
+.locker-door::after {
+  content: "";
+  position: absolute;
+  left: 18%;
+  top: 30%;
+  width: 42%;
+  height: 6%;
+  border-radius: 1px;
+  background: linear-gradient(180deg, #fdfdfe 0%, #e5eaee 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(128, 140, 154, 0.45),
+    0 1px 2px -1px rgba(58, 72, 88, 0.4);
+}
+
+/* 通风口：门上部的一排横向百叶 */
+.locker-vent {
+  position: absolute;
+  left: 15%;
+  right: 15%;
+  top: 9.5%;
+  height: 6%;
+  border-radius: 1px;
+  background: repeating-linear-gradient(
+    180deg,
+    rgba(108, 122, 138, 0.82) 0 2px,
+    rgba(108, 122, 138, 0) 2px 5px
+  );
+  box-shadow:
+    inset 0 0 0 1px rgba(148, 160, 174, 0.42),
+    0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+/* 门缓缓打开 */
+.door.is-ajar {
+  transform: rotateY(-52deg);
+}
+
+/* ---------- 右屏鬼影（站在门边的墙上，脚踩地面线） ---------- */
+.ghost {
+  position: absolute;
+  left: 73%;
+  bottom: calc(100% - var(--ground));
+  width: clamp(110px, 13vw, 180px);
+  height: clamp(200px, 38vh, 340px);
+  transform: translateX(-50%) scale(0.94);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+  -webkit-mask-image: linear-gradient(180deg, #000 76%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(180deg, #000 76%, rgba(0, 0, 0, 0) 100%);
+}
+
+.ghost::before,
+.ghost::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #0b0b0e;
+  filter: blur(6px);
+}
+
+/* 头 */
+.ghost::before {
+  top: 2%;
+  width: 26%;
+  height: 18%;
+  border-radius: 50% 50% 46% 46%;
+}
+
+/* 肩与身体 */
+.ghost::after {
+  top: 17%;
+  width: 64%;
+  height: 81%;
+  border-radius: 46% 46% 40% 40% / 24% 24% 64% 64%;
+  background: rgba(9, 9, 12, 0.94);
+}
+
+/* 转头到位后异象才亮起，整段停留都看得见，末尾才淡出。
+   时长和 script.js 的 CONFIG.ghostDuration 对齐（脚本负责移除 .is-on）。 */
+@keyframes ghost-pass {
+  0% { opacity: 0; transform: translateX(-50%) scale(0.94); }
+  8% { opacity: 0.92; transform: translateX(-50%) scale(1); }
+  82% { opacity: 0.66; transform: translateX(-50%) scale(1.01); }
+  100% { opacity: 0; transform: translateX(-50%) scale(1.03); }
+}
+
+.ghost.is-on {
+  animation: ghost-pass 2.6s ease-out both;
+}
+
+/* =========================================================
+   问卷层（固定，只有中间视角可见）
+   ========================================================= */
+.questionnaire {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 底部多留一截，给视角按钮让位，iPad 不会压到箭头 */
+  padding: 28px 24px 84px;
+  opacity: 0;
+  pointer-events: none;
+  /* 去掉 filter:blur() 过渡：大元素上的模糊每帧都要重新栅格化，
+     是平移拖尾和 iPad 边缘发虚的主因。只留 opacity + transform，
+     文字与机身边缘始终锐利。
+     ⚠️ 只写这两条，绝不写 transition:all；transform 只在 Y 轴上用，
+     和 X 轴（横向原生滚动）没有任何共用过渡。
+     opacity 压到 0.2s：左右切视角时 iPad 立刻淡出，不会在平移途中
+     还挂着一块半透明的屏，制造"拖影 = 卡顿"的错觉。
+     transform 仍保留 0.52s，与原生滚动对齐，抬头时 iPad 跟着房间沉。 */
+  transition-property: opacity, transform;
+  transition-duration: 0.2s, 0.52s;
+  transition-timing-function: ease-out, cubic-bezier(0.25, 1, 0.5, 1);
+  transition-delay: 0s, 0s;
+}
+
+/* 屏幕外溢的冷光：让平板像一块正在发光的屏，而不是贴纸 */
+.questionnaire::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  width: min(1060px, 96vw);
+  height: min(740px, 88vh);
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(
+    closest-side,
+    rgba(150, 172, 200, 0.1) 0%,
+    rgba(150, 172, 200, 0.04) 48%,
+    rgba(150, 172, 200, 0) 100%
+  );
+}
+
+body.view-center .questionnaire {
+  opacity: 1;
+  /* 问卷层是全屏透明容器：它若接事件，中间墙上的挂钟永远点不到。
+     命中只允许落在 iPad 卡片本身，卡片外的一切都还给场景。 */
+  pointer-events: none;
+}
+
+body.view-center .questionnaire .card {
+  pointer-events: auto;
+}
+
+/* 看向左右时 iPad 必须立刻退出交互：pointer-events 不可动画，
+   类一切走就是 none，不存在"淡出途中还能点"的窗口。 */
+body.view-left .questionnaire,
+body.view-right .questionnaire {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/*
+  抬头时平板不属于"被看见的东西"：
+  它跟着房间一起沉下去（和 wrapper 同一条曲线、同一个距离），
+  而不是钉在屏幕上原地淡出 —— 否则会像一张贴在镜头上的纸。
+*/
+body.view-up .questionnaire {
+  opacity: 0;
+  pointer-events: none;
+  /* 只有 Y 轴位移，绝不碰 X 轴；translateY 的 100% 就是一屏高，
+     房间往上滚一屏，iPad 同时往下沉一屏，两条轴各自独立。 */
+  transform: translateY(100%);
+  transition-property: opacity, transform;
+  transition-duration: 0.2s, 0.52s;
+  transition-timing-function: ease-out, cubic-bezier(0.25, 1, 0.5, 1);
+  transition-delay: 0s, 0s;
+}
+
+/* ---------- iPad 外壳：阳极氧化铝机身 + 一块玻璃屏 ---------- */
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+
+  /* 尺寸：沿用原来的居中约束，只是放大成一块平板 */
+  width: min(900px, 80vw);
+  min-height: clamp(360px, 66vh, 620px);
+  padding: 42px 56px 46px;
+
+  /* 前框用透明 border，机身交给背景层画；overflow 把反光与镜头都裁在机身内 */
+  border: 14px solid transparent;
+  border-radius: 30px;
+  overflow: hidden;
+
+  /*
+    三层背景（从上层到下层）：
+    1. 屏幕：中心亮、四角极轻收暗的背光，裁到 padding-box
+    2. 拉丝铝纹理：极细竖纹，只在边框区域露出来
+    3. 机身本体：左上受光、右下入暗，底边回一道反光
+  */
+  background-color: #f6f7f9;
+  background-image:
+    radial-gradient(
+      122% 104% at 50% 26%,
+      #ffffff 0%,
+      #fefeff 58%,
+      #f8fafc 100%
+    ),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.055) 0 1px,
+      rgba(255, 255, 255, 0) 1px 3px
+    ),
+    linear-gradient(
+      158deg,
+      #787d88 0%,
+      #50545c 10%,
+      #34373e 34%,
+      #24262c 62%,
+      #1b1d22 86%,
+      #454951 100%
+    );
+  background-repeat: no-repeat;
+  background-size: 100% 100%, 100% 100%, 100% 100%;
+  background-position: 0 0, 0 0, 0 0;
+  background-origin: padding-box, border-box, border-box;
+  background-clip: padding-box, border-box, border-box;
+
+  /* 独立合成层：视野平移时 GPU 直接搬整块平板，文字不会逐帧重栅格化发虚 */
+  transform: translateZ(0);
+  backface-visibility: hidden;
+
+  /* ---------------------------------------------------------
+     ⚠️ 外壳常驻：绝不对 .card 做 opacity:0 / display:none /
+     visibility:hidden，也不要给它加任何过渡。切题动画只在内层
+     #question-content 上进行 —— 外壳一淡出，玩家就会看到整块
+     iPad 连黑色边框一起"消失再出现"。这里显式 transition:none，
+     把外壳钉死，任何切题类名都动不了它。
+     --------------------------------------------------------- */
+  transition: none;
+
+  box-shadow:
+    /* 机身外沿的金属倒角（一道很淡的亮边，不是黑线） */
+    0 0 0 1px rgba(255, 255, 255, 0.34),
+    /* 贴着背景的薄影 */
+    0 2px 4px -1px rgba(12, 18, 28, 0.3),
+    /* 中距离投影：扩散半径收紧，减少每帧重绘面积 */
+    0 18px 36px -14px rgba(12, 18, 28, 0.4),
+    /* 落在病房里的那团大阴影 */
+    0 44px 76px -44px rgba(12, 18, 28, 0.55),
+    /* 四条切边：上亮下暗、左亮右暗，机身才有厚度 */
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+    inset 1px 0 0 rgba(255, 255, 255, 0.09),
+    inset -1px 0 0 rgba(0, 0, 0, 0.3);
+}
+
+/* ---------------------------------------------------------
+   切题中：只有屏幕里的内容淡出，iPad 外壳一动不动。
+   ---------------------------------------------------------
+   ⚠️ 这是本文件唯一的切题动画作用点。旧版把 is-question-out
+      挂在 .card 上，opacity:0 + translateY(-10px) 会让整块
+      平板（含金属边框、摄像头、玻璃反光）一起消失，再淡回来 ——
+      看上去就是"iPad 闪了一下"。现在类名只加在内层容器上。
+
+   0.25s 必须与 script.js 的 CONFIG.quizFadeOutMs 完全一致：
+   那边用它算"什么时候开始换字"，这边用它决定"多久淡完"。
+
+   pointer-events:none 只锁内容，动画期间"已经交卷"，快速连点
+   落不到选项上（JS 那侧还有 state.busy / .is-locked 双保险）。
+   --------------------------------------------------------- */
+#question-content {
+  transition: opacity 0.25s ease;
+  will-change: opacity;
+}
+
+#question-content.is-question-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 前置摄像头：藏在顶部前框正中央（在 14px 边框内，不会被裁掉） */
+.card::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 36% 32%,
+    #4b566b 0%,
+    #12141a 48%,
+    #04050a 100%
+  );
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 0 5px rgba(120, 160, 212, 0.18);
+  z-index: 4;
+}
+
+/* 屏幕玻璃反光：只铺在屏幕面（inset 等于前框宽度），
+   压在屏幕之上、文字之下，绝不遮住题干与选项 */
+.card::after {
+  content: "";
+  position: absolute;
+  inset: 14px;
+  border-radius: 16px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    126deg,
+    rgba(255, 255, 255, 0.46) 0%,
+    rgba(255, 255, 255, 0.16) 13%,
+    rgba(255, 255, 255, 0.05) 26%,
+    rgba(255, 255, 255, 0) 42%
+  );
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.45),
+    inset 0 0 30px rgba(10, 14, 22, 0.05);
+}
+
+/* 卡内所有内容抬到反光之上，保证文字始终清晰 */
+.card > * {
+  position: relative;
+  z-index: 2;
+}
+
+/* ---------- 卡片头部 ---------- */
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 32px;
+}
+
+.progress-text {
+  flex: 0 0 auto;
+  font-family: var(--sans);
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-line {
+  flex: 1 1 auto;
+  height: 1px;
+  background: #eceef0;
+  overflow: hidden;
+}
+
+.progress-fill {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: #1b1b1f;
+  transition: width 0.5s ease;
+}
+
+.card-head-mark {
+  flex: 0 0 auto;
+  font-family: var(--sans);
+  font-size: 10px;
+  letter-spacing: 0.24em;
+  color: #c2c4c8;
+}
+
+/* ---------- 题干 ---------- */
+.question-text {
+  margin: 0 0 32px;
+  min-height: 2.2em;
+  font-family: var(--serif);
+  font-size: clamp(20px, 2.2vw, 25px);
+  font-weight: 600;
+  line-height: 1.8;
+  letter-spacing: 0.05em;
+  text-align: center;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+/* ---------- 选项 ---------- */
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 选项按钮是复用的：上一题多出来的那一颗用 hidden 藏起来，
+   必须显式 display:none —— .option 自己是 display:flex，
+   会盖掉浏览器默认的 [hidden] 规则，藏不住还会占一格 gap。 */
+/* 后加载的 typography.css 用 .card .option{display:flex} 与这条同权重，
+   靠加载顺序把它盖掉。加一层 body 前缀 + !important 钉死隐藏语义，
+   复用池里多出来的选项绝不会再以 C 的形式漏出来。 */
+body .option[hidden],
+.card .option[hidden] {
+  display: none !important;
+}
+
+/* 交卷即锁：过渡期间整组选项不接收任何指针事件 */
+.options.is-locked .option {
+  pointer-events: none;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  width: 100%;
+  margin: 0;
+  padding: 15px 18px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: #23232a;
+  font-family: var(--serif);
+  font-size: 16px;
+  line-height: 1.6;
+  letter-spacing: 0.04em;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  box-shadow: 0 1px 2px rgba(20, 30, 40, 0.035);
+  transition:
+    border-color 0.22s ease,
+    background-color 0.22s ease,
+    transform 0.22s ease;
+}
+
+.option:hover {
+  border-color: var(--line-strong);
+  background: #fcfcfd;
+}
+
+.option:active {
+  transform: scale(0.996);
+}
+
+.option:focus-visible {
+  border-color: var(--line-strong);
+  box-shadow: 0 0 0 3px rgba(20, 20, 30, 0.07);
+}
+
+.option.is-chosen {
+  border-color: #1b1b1f;
+  background: #f8f8f9;
+}
+
+.option-label {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid #dcdde0;
+  border-radius: 50%;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  color: #74767c;
+  transition: border-color 0.22s ease, color 0.22s ease;
+}
+
+.option:hover .option-label {
+  border-color: #1b1b1f;
+  color: #1b1b1f;
+}
+
+.option-text {
+  flex: 1 1 auto;
+  word-break: break-word;
+}
+
+/* =========================================================
+   底部视角控件（两排）
+   ---------------------------------------------------------
+   第一排：眨眼（第 3 天起出现）
+   第二排：◀ 左 ｜ ▲/▼ 上/下 ｜ ▶ 右
+   ---------------------------------------------------------
+   对齐原理：两排都居中，下排三颗等宽等距，中间那颗的中心就是
+   整组中心 —— 所以上排单独一颗居中，天然落在"向上"的正上方，
+   不需要写死任何 left / translate。
+   ⚠️ 两排之间用 gap 撑开，不要用 margin：margin 会参与各自的
+      盒模型计算，改按钮尺寸时两排对齐会错开。
+   ========================================================= */
+.nav-arrows {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  transform: translateX(-50%);
+}
+
+body.is-ending .nav-arrows {
+  display: none;
+}
+
+/* 一排按钮：内部横向排列，自己居中 */
+.nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+}
+
+/* 眨眼没解锁（第 1–2 天）时整排收掉：
+   不占高度，也不会在下排上方留出一段空档 */
+.nav-row--top {
+  display: none;
+}
+
+body.can-blink .nav-row--top {
+  display: flex;
+}
+
+.nav-btn {
+  /* 三角形靠 flex 居中：46px 的圆里放一个 10×12 的盒子，左右各留 18px */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border: 1px solid #e2e3e6;
+  border-radius: 50%;
+  /* 去掉 backdrop-filter：毛玻璃要在每次平移时重算背后的整块画面。
+     提高底色不透明度补偿，视觉上仍是磨砂白圆钮。 */
+  background: rgba(255, 255, 255, 0.94);
+  color: #3a3b40;
+  cursor: pointer;
+  transition:
+    border-color 0.22s ease,
+    color 0.22s ease,
+    opacity 0.22s ease;
+}
+
+.nav-btn:hover:not(:disabled) {
+  border-color: #1b1b1f;
+  color: #1b1b1f;
+}
+
+.nav-btn:disabled {
+  opacity: 0.22;
+  cursor: default;
+}
+
+/* ---------- 导航三角：纯 border 绘制，零字符 ----------
+   基准：高 12px（6 + 6）、宽 10px，三个方向共用同一个高度，
+   所以左右两颗的上下边缘落在同一条水平线上 —— 看起来才是一套图标。
+   颜色一律 currentColor：
+     白天 #3a3b40 → 悬停 #1b1b1f → 关灯转冷白 → 抬头反相变白，
+   跟着按钮的 color 走，不用为每种状态再复制一遍三角形。
+   --------------------------------------------------------- */
+.triangle {
+  display: block;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-color: transparent;
+}
+
+/* 指向左：底边在右，尖端在左 */
+.tri-left {
+  border-width: 6px 10px 6px 0;
+  border-right-color: currentColor;
+  /* 三角形不是矩形：面积重心在离底边 1/3 处（约 1.7px），
+     底边在右 → 重心偏右 → 整体向左推，重心才落回圆心。
+     理论值 2px，实测 1px 更稳：10px 的小三角在 46px 圆里，
+     推满 2px 会让尖端一侧的留白明显窄于底边一侧，反而看着偏。 */
+  transform: translateX(-1px);
+}
+
+/* 指向右：底边在左，尖端在右 */
+.tri-right {
+  border-width: 6px 0 6px 10px;
+  border-left-color: currentColor;
+  transform: translateX(1px);
+}
+
+/* 指向上：底边在下，尖端在上 */
+.tri-up {
+  border-width: 0 6px 10px 6px;
+  border-bottom-color: currentColor;
+  transform: translateY(-1px);
+}
+
+/* 已经抬着头：同一颗三角原地翻成向下。
+   这里改的是 border 的方向，不用 rotate ——
+   rotate(180deg) 会把 12px 的盒子整个转过去，
+   连同上面那 2px 的重心补偿一起转到错误的方向。 */
+.nav-btn--up.is-up .triangle {
+  border-width: 10px 6px 0 6px;
+  border-bottom-color: transparent;
+  border-top-color: currentColor;
+  transform: translateY(1px);
+}
+
+/* 已经抬着头：这颗反相一下表示"再点就落回去" */
+.nav-btn--up.is-up {
+  border-color: rgba(27, 27, 31, 0.55);
+  background: rgba(27, 27, 31, 0.84);
+  color: #f4f6f9;
+}
+
+body.lights-off .nav-btn--up.is-up {
+  border-color: rgba(214, 230, 250, 0.42);
+  background: rgba(202, 219, 242, 0.16);
+  color: #eaf1fb;
+}
+
+/* ---------- 眨眼按钮（第 3 天起出现） ----------
+   默认 none，由 body.can-blink 打开。现在它单独排在"向上"正上方的
+   第一排，不再和三个方向箭头挤在同一行，所以不需要 margin-left
+   去制造"另一组功能"的间隔 —— 上下两排本身就是分组。
+   --------------------------------------------------------- */
+.nav-btn--blink {
+  display: none;
+}
+
+body.can-blink .nav-btn--blink {
+  display: flex;
+  animation: blink-btn-in 0.36s var(--ease-view) both;
+}
+
+@keyframes blink-btn-in {
+  from { opacity: 0; transform: scale(0.86); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+/* 眼睛：一个压扁的圆 + 中间的瞳孔，颜色全吃 currentColor */
+.eye {
+  position: relative;
+  display: block;
+  width: 22px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  transition: transform 0.12s ease;
+}
+
+.eye-pupil {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5.5px;
+  height: 5.5px;
+  margin: -2.75px 0 0 -2.75px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* 按下的一瞬间，按钮上的眼睛跟着闭上 —— 和全屏眼皮同一拍 */
+.nav-btn--blink.is-shut .eye {
+  transform: scaleY(0.1);
+}
+
+/* 第 7 天：眨眼失效，按钮先红一下再复原 */
+.nav-btn--blink.is-failing {
+  border-color: rgba(126, 42, 44, 0.5);
+  color: #9d3a3c;
+  animation: blink-fail 0.42s ease;
+}
+
+@keyframes blink-fail {
+  0%, 100% { transform: translateX(0); }
+  22% { transform: translateX(-2px); }
+  56% { transform: translateX(2px); }
+  80% { transform: translateX(-1px); }
+}
+
+body.lights-off .nav-btn--blink.is-failing {
+  border-color: rgba(190, 96, 96, 0.36);
+  color: #c07a7c;
+}
+
+/* =========================================================
+   全局灯光：body.lights-off
+   ---------------------------------------------------------
+   一个类管四屏：左窗、病床、天花板、门一起进入黑暗。
+   平板在 .room-world 之外，所以它不会跟着变暗，
+   反而成了这片黑里唯一的光源。
+   ========================================================= */
+body.lights-off .room-world {
+  /*
+    只用 brightness 压暗，不加高 contrast：
+    亮度是等比缩放的，墙、地面、窗之间的明暗关系原样保留，
+    于是关灯后还剩下几层能辨认的轮廓，而不是一块死黑。
+  */
+  filter: brightness(0.18) saturate(0.9);
+}
+
+/* ---------------------------------------------------------
+   灯灭之后，滤镜层必须跟着退，否则"剩轮廓"会被叠成"死黑"：
+   .room-world 已经压到 0.18，如果 .fx-shade（multiply 暗角）
+   和 .fx-grain（multiply 颗粒）还按白天的强度乘在上面，
+   四角会直接糊死，墙和地面的交界一点都看不出来。
+   这里按比例退掉这两层，把"暗"只留给 .room-world 那一道亮度。
+   ---------------------------------------------------------
+   ⚠️ 不要给 body 本身加 filter（比如 brightness(.15)）：
+      ① body 一旦有 filter，就会成为 fixed 子元素的包含块，
+         天数过场 / 结局层 / 眨眼黑幕这些全屏 fixed 层会全部错位；
+      ② 平板在 .room-world 之外，是这片黑里唯一的光源，
+         压在 body 上会连它一起压暗，玩家就没法答题了。
+   --------------------------------------------------------- */
+body.lights-off .fx-shade {
+  opacity: calc(var(--fx-shade-o, 1) * 0.35);
+}
+
+body.lights-off .fx-grain {
+  opacity: calc(var(--fx-grain, 0) * 0.45);
+}
+
+/* 关灯是"瞬间"事件：房间 0.45s 沉下去，滤镜层不能拖 1.2s 才跟上，
+   否则会看到四角先黑、再慢慢"泛回来"的怪相。 */
+body.lights-off .fx-shade,
+body.lights-off .fx-grain {
+  transition-duration: 0.45s;
+}
+
+/* 灯灭了：罩子冷下来、灯泡变玻璃球、光池消失、绳头反而更清楚 */
+body.lights-off .ceiling-light {
+  background:
+    radial-gradient(
+      circle at 50% 47%,
+      rgba(255, 255, 255, 0.07) 0%,
+      rgba(255, 255, 255, 0) 62%
+    ),
+    radial-gradient(
+      circle at 50% 50%,
+      #96a0aa 0%,
+      #838d97 34%,
+      #6f7883 58%,
+      #5c6570 82%,
+      #4d565f 100%
+    );
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.18),
+    inset 0 0 22px rgba(0, 0, 0, 0.35),
+    inset 0 -8px 18px rgba(0, 0, 0, 0.4),
+    0 10px 24px -10px rgba(0, 0, 0, 0.6);
+}
+
+body.lights-off .ceiling-light::after {
+  border-color: rgba(122, 132, 143, 0.6);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 6px 12px -6px rgba(0, 0, 0, 0.7);
+}
+
+body.lights-off .light-bulb {
+  background: radial-gradient(
+    circle at 40% 36%,
+    #6f7780 0%,
+    #5a626c 42%,
+    #4b5563 76%,
+    #3c434b 100%
+  );
+  box-shadow:
+    inset 0 -3px 8px rgba(0, 0, 0, 0.6),
+    0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+body.lights-off .ceiling-light::before {
+  opacity: 0;
+}
+
+body.lights-off .pull-cord {
+  background: linear-gradient(180deg, #8a939d 0%, #656d77 58%, #545b64 100%);
+}
+
+/* ---------------------------------------------------------
+   关灯后新加的家具必须沉进黑里。
+   只吃父级那层 brightness(.18) 不够：白铁柜是画面里最亮的物体，
+   木头柜又是唯一带暖色的东西，一眼就能看见 —— 再压一道。
+   --------------------------------------------------------- */
+body.lights-off .nightstand,
+body.lights-off .hospital-locker {
+  /* 用透明度而不是继续压亮度：亮度一压，柜子会比墙更黑，
+     反而描出一块深色剪影；半透明才是"和墙一起消失在黑里"。 */
+  opacity: 0.2;
+}
+
+body.lights-off .wall-clock {
+  opacity: 0.3;
+}
+
+body.lights-off .pull-ring {
+  border-color: #98a1ab;
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 0 9px rgba(190, 214, 245, 0.28);
+}
+
+/* iPad 成为唯一光源：机身压到近黑，屏幕更亮更刺眼 */
+body.lights-off .card {
+  background-image:
+    radial-gradient(122% 104% at 50% 24%, #ffffff 0%, #fdfeff 56%, #f1f6fc 100%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.05) 0 1px,
+      rgba(255, 255, 255, 0) 1px 3px
+    ),
+    linear-gradient(
+      158deg,
+      #2b303a 0%,
+      #1b1f26 14%,
+      #12151a 44%,
+      #0b0d11 76%,
+      #1c2027 100%
+    );
+  box-shadow:
+    0 0 0 1px rgba(206, 224, 245, 0.24),
+    0 0 34px rgba(226, 238, 255, 0.32),
+    0 0 72px 12px rgba(176, 202, 240, 0.18),
+    0 18px 36px -14px rgba(0, 0, 0, 0.7),
+    0 44px 76px -44px rgba(0, 0, 0, 0.85),
+    inset 0 0 22px rgba(255, 255, 255, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.6);
+}
+
+/* 屏幕的冷光由 .card 的 box-shadow 往外溢，这里不再叠光晕：
+   大椭圆光斑在纯黑里会露出一圈生硬的边 */
+
+/* 玻璃反光更明显，像一块真的亮着的屏 */
+body.lights-off .card::after {
+  background: linear-gradient(
+    126deg,
+    rgba(255, 255, 255, 0.5) 0%,
+    rgba(255, 255, 255, 0.2) 12%,
+    rgba(255, 255, 255, 0.05) 26%,
+    rgba(255, 255, 255, 0) 44%
+  );
+}
+
+/* 底部按钮退成黑暗里的一圈微光，但仍然找得到 */
+body.lights-off .nav-btn {
+  border-color: rgba(198, 214, 234, 0.18);
+  background: rgba(14, 18, 26, 0.55);
+  color: rgba(206, 220, 238, 0.72);
+}
+
+body.lights-off .nav-btn:hover:not(:disabled) {
+  border-color: rgba(214, 230, 250, 0.5);
+  color: #eef4ff;
+}
+
+body.lights-off .nav-btn:disabled {
+  opacity: 0.3;
+}
+
+/* =========================================================
+   结局层
+   ========================================================= */
+.ending {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 42px;
+  padding: 40px 24px;
+  background: #ffffff;
+  opacity: 0;
+  transition: opacity 0.9s ease;
+}
+
+.ending.is-open {
+  opacity: 1;
+}
+
+.ending-text {
+  margin: 0;
+  max-width: 22em;
+  font-family: var(--serif);
+  font-size: clamp(19px, 2.4vw, 27px);
+  font-weight: 600;
+  line-height: 1.95;
+  letter-spacing: 0.14em;
+  text-align: center;
+  color: #17171a;
+}
+
+.ending-btn {
+  padding: 12px 30px;
+  background: transparent;
+  border: 1px solid #d8dade;
+  border-radius: 3px;
+  color: #3a3b40;
+  font-family: var(--sans);
+  font-size: 12px;
+  letter-spacing: 0.28em;
+  text-indent: 0.28em;
+  cursor: pointer;
+  transition: border-color 0.25s ease, color 0.25s ease;
+}
+
+.ending-btn:hover {
+  border-color: #1b1b1f;
+  color: #1b1b1f;
+}
+
+/* =========================================================
+   小屏
+   ========================================================= */
+@media (max-width: 560px) {
+  /* 窗户尺寸不在这里改：统一由文件末尾的"尺寸阶梯"给 --win-w 换档，
+     高度会按 4:5 自己推出来。
+     ⚠️ 千万不要在这里另写 --win-w（比如 58vw）：
+     那会把窗重新拉成一块扁宽的板子，正是要修的病。 */
+
+  .curtain-rod {
+    left: calc(50% - var(--win-w) / 2 - var(--curtain-w) + 6px);
+    right: calc(50% - var(--win-w) / 2 - var(--curtain-w) + 6px);
+    height: 6px;
+  }
+
+  .curtain-left {
+    left: calc(50% - var(--win-w) / 2 - var(--curtain-w) + 18px);
+  }
+
+  .curtain-right {
+    right: calc(50% - var(--win-w) / 2 - var(--curtain-w) + 18px);
+  }
+
+  .bed {
+    height: 13vh;
+    width: 72vw;
+  }
+
+  .questionnaire {
+    padding: 14px 12px 76px;
+  }
+
+  .card {
+    width: 92vw;
+    min-height: clamp(320px, 62vh, 560px);
+    padding: 26px 20px 28px;
+    /* 手机上前框收窄，圆角同步收小，比例才不显得笨重 */
+    border-width: 10px;
+    border-radius: 22px;
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.3),
+      0 2px 4px -1px rgba(12, 18, 28, 0.28),
+      0 16px 32px -12px rgba(12, 18, 28, 0.36),
+      0 44px 76px -34px rgba(12, 18, 28, 0.5);
+  }
+
+  .card::before {
+    top: 3px;
+    width: 5px;
+    height: 5px;
+  }
+
+  .card::after {
+    inset: 10px;
+    border-radius: 12px;
+  }
+
+  .card-head {
+    margin-bottom: 24px;
+  }
+
+  .question-text {
+    font-size: 18px;
+    line-height: 1.75;
+    margin-bottom: 24px;
+  }
+
+  .option {
+    padding: 13px 14px;
+    font-size: 15px;
+    gap: 12px;
+    border-radius: 9px;
+  }
+
+  .nav-arrows {
+    bottom: 18px;
+    gap: 8px;
+  }
+
+  .nav-row {
+    gap: 12px;
+  }
+
+  .nav-btn {
+    width: 42px;
+    height: 42px;
+  }
+
+  /* 手机上天花板的灯罩按屏宽收一点，绳子也跟着短一截 */
+  .pull-cord {
+    --cord-h: 92px;
+  }
+
+  .scene-tag {
+    left: 18px;
+    bottom: 22px;
+  }
+
+  /* 床头柜在窄屏不再隐藏：窗户变宽后，原定位会把柜体顶出画面，
+     改由下面的 max-width:600px 规则重新定位并缩小。 */
+
+  /*
+    门左侧只剩几十像素：柜子缩到最窄。
+    这里改用 right 定位（从门框往外算），而不是 left 贴屏幕边 ——
+    窄屏上门会吃掉大半宽度，只有"离门多远"才是可控的量。
+  */
+  .hospital-locker {
+    --lk-w: 56px;
+    right: calc(50% + var(--door-w) / 2 + 20px);
+  }
+
+  /* 挂钟按小屏收到最小，仍要落在卡片上沿之上 */
+  .wall-clock {
+    width: 52px;
+    top: 8px;
+  }
+}
+
+/* =========================================================
+   窄屏竖屏：床头柜改成贴右墙站着
+   ---------------------------------------------------------
+   手机上窗户已经接近满屏宽，若还从窗右缘往外推，柜体会被顶出画面。
+   这里只改"站哪儿"，不碰尺寸：
+   --ns-w 仍由窗宽推出（此时约 68px），--ns-h 由 13:9 推出来，
+   所以柜子在小屏上也绝不会被压成一个矮木墩。
+   ========================================================= */
+@media (max-width: 600px) {
+  .nightstand {
+    /* 尺寸不用改：--ns-w 跟着窗宽走，这里只回答"站在哪儿" */
+    left: auto;
+    right: 10px;
+    /* 与全局同一条地面线；等价于 bottom:30% */
+    bottom: calc(100% - var(--ground));
+  }
+}
+
+/* 手机横屏：视野变宽但窗户反而变矮变窄，固定 right 会把柜子
+   丢到离窗很远的墙上，所以仍按窗右缘外推，保证柜子挨着窗户。 */
+@media (orientation: landscape) and (max-height: 500px) {
+  .nightstand {
+    /* 同样只改站位：尺寸继续由窗宽推（此时约 51×74） */
+    left: calc(50% + var(--win-w) / 2 + 14px);
+    right: auto;
+  }
+}
+
+/* =========================================================
+   左屏尺寸阶梯（窗户 / 窗帘 / 柜子的唯一换档处）
+   ---------------------------------------------------------
+   做法：只给 --win-w 和 --ns-w 一个固定 px，其余全部由比例推出来。
+   所以每一档都是"整体等比缩放"，不存在宽高不同步导致的变形。
+   顺序必须是从"最通用的矮屏"到"最具体的窄屏"：
+   后面的规则会覆盖前面的，窄屏手机最后生效。
+   ========================================================= */
+
+/* ① 宽而矮：把浏览器拖扁、上下分屏、21:9 带鱼屏。
+   窗高是窗宽推出来的，这里只收窗宽，高度自动等比变矮，
+   保证窗顶 + 窗帘杆不会顶穿天花板。 */
+@media (min-width: 769px) and (max-height: 760px) {
+  :root {
+    --win-w: 300px;
+    --win-lift: 36px;
+  }
+}
+
+@media (min-width: 769px) and (max-height: 620px) {
+  :root {
+    --win-w: 250px;
+    --win-lift: 28px;
+  }
+}
+
+/* ② 极矮（横屏手机、被压成一条的窗口）：全局收到最小档，
+   帘子、柜子一起等比缩小，宁可小，也不许被裁。 */
+@media (max-height: 520px) {
+  :root {
+    --win-w: 170px;
+    --win-lift: 16px;
+    --rod-gap: 22px;
+  }
+}
+
+/* ③ 窄屏竖屏：窗宽降到 260px（高 325px），帘子同步收窄。
+   带 min-height 是为了让②在横屏手机上继续生效，不被这里盖回去。 */
+@media (max-width: 768px) and (min-height: 521px) {
+  :root {
+    --win-w: 260px;
+    --win-lift: 30px;
+  }
+}
+
+/* ④ 小手机（iPhone / 安卓窄屏） */
+@media (max-width: 420px) and (min-height: 521px) {
+  :root {
+    --win-w: 226px;
+    --win-lift: 26px;
+  }
+}
+
+/* =========================================================
+   矮屏（横屏手机、分屏窗口）：别让内容被前框裁掉
+   ========================================================= */
+/* 极窄屏（iPhone SE 一代这种）：门本身占了六成宽，柜子再放就压门了 */
+@media (max-width: 340px) {
+  .hospital-locker {
+    display: none;
+  }
+}
+
+@media (max-height: 560px) {
+  .card {
+    min-height: auto;
+    padding: 20px 22px 22px;
+  }
+
+  .card-head {
+    margin-bottom: 18px;
+  }
+
+  .question-text {
+    font-size: 17px;
+    line-height: 1.6;
+    margin-bottom: 18px;
+  }
+
+  .option {
+    padding: 11px 14px;
+    font-size: 14px;
+  }
+}
+
+/* ---------------------------------------------------------
+   手机横屏（或任何矮屏）：整块 iPad 必须完整落在视口里，
+   底部视角键不能压住选项。
+   ⚠️ typography.css 在 style.css 之后加载，它的 `.card .option`
+      比这里普通的 `.option` 更具体；矮屏覆盖必须写到
+      `body .questionnaire .card ...` 这一档，否则会被后加载的
+      17px padding 盖回去，卡片仍旧高过屏幕。
+   --------------------------------------------------------- */
+@media (orientation: landscape) and (max-height: 520px) {
+  .questionnaire {
+    padding: 8px 24px 62px;
+    align-items: center;
+  }
+
+  .questionnaire .card {
+    min-height: 0;
+    padding: 8px 20px 10px;
+    border-width: 10px;
+    justify-content: flex-start;
+  }
+
+  body .questionnaire .card .card-head {
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+  }
+
+  body .questionnaire .card .question-text {
+    min-height: 0;
+    margin-bottom: 8px;
+    font-size: 15px;
+    line-height: 1.35;
+  }
+
+  body .questionnaire .card .options {
+    gap: 6px;
+  }
+
+  body .questionnaire .card .option {
+    min-height: 40px;
+    padding: 9px 12px;
+    font-size: 13px;
+    line-height: 1.3;
+  }
+
+  .nav-arrows {
+    bottom: 8px;
+    gap: 6px;
+  }
+
+  .nav-btn {
+    width: 40px;
+    height: 40px;
+  }
+
+  body .blink-note {
+    bottom: 104px;
+  }
+}
+
+/* 竖屏：眨眼提示气泡上移，别压在眨眼按钮上 */
+@media (max-width: 560px) and (orientation: portrait) {
+  body .blink-note {
+    bottom: 132px;
+  }
+}
+
+/* =========================================================
+   眨眼层 + 异象
+   ---------------------------------------------------------
+   眼皮：上下各半屏，transform-origin 钉在上下边缘，
+         scaleY 0 → 1 就是一次合拢。用 transform 而不是 height，
+         是为了让 0.14s 这么短的时间里也不出现掉帧。
+   节奏：0.14s 落下 + 0.13s 全黑 + 0.24s 抬起 ≈ 0.5s，
+         肉眼能看清"合拢 → 停一下 → 睁开"，但不会拖慢操作。
+   ⚠️ 这里的 0.14 / 0.24 必须和 script.js 里
+      CONFIG.blinkCloseMs / blinkOpenMs 保持一致：
+      JS 是按那两个数字排"什么时候睁眼、什么时候解锁"的。
+   异象：两个 body 类各挂一个固定层，都压在问卷(30)之下，
+         所以永远盖不到 iPad 和按钮，也不吃任何点击。
+   ========================================================= */
+.blink-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  /* 至关重要：它盖住整个界面，能接事件的话，
+     眨眼那 0.5 秒里所有点击都会落空。
+     全屏遮罩永远不许改这一行。 */
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.eyelid {
+  width: 100%;
+  height: 50%;
+  background: #07070a;
+  transform: scaleY(0);
+  will-change: transform;
+  transition: transform 0.14s cubic-bezier(0.55, 0, 1, 0.45);
+}
+
+.eyelid--top { transform-origin: top center; }
+.eyelid--bottom { transform-origin: bottom center; }
+
+/* 中间那条缝：两层各补 1px，合拢时不会漏出一线背景光 */
+.eyelid--top { box-shadow: inset 0 -1px 0 #07070a; }
+.eyelid--bottom { box-shadow: inset 0 1px 0 #07070a; }
+
+.blink-overlay.is-closed .eyelid {
+  transform: scaleY(1);
+}
+
+/* 睁眼单独一条曲线：先快后慢，像眼皮被抬起来，
+   否则会用闭眼那条 ease-in，睁到一半像卡住再弹开 */
+.blink-overlay.is-open .eyelid {
+  transition-duration: 0.24s;
+  transition-timing-function: cubic-bezier(0, 0.55, 0.45, 1);
+}
+
+/* ---------- 异象 A：右侧墙边站着的东西 ----------
+   位置必须落在 iPad 右侧那条空隙里：iPad 是 min(900px, 80vw) 居中，
+   所以右侧只剩 (100vw - iPad宽) / 2。用 2vw 贴边、6vw 宽，
+   1440 和 1024 两个断点都能整只露出来，不会被平板切掉一半。 */
+body.anomaly-ghost::after {
+  content: "";
+  position: fixed;
+  right: 4.5vw;
+  bottom: 26%;
+  width: clamp(52px, 6.4vw, 104px);
+  height: clamp(140px, 27vh, 232px);
+  z-index: 14;
+  pointer-events: none;
+  /* 一个"头—肩—身"的剪影：光靠圆角只能做出香肠，
+     剪影必须靠多边形。模糊一开，就只剩"那里站着一个人"。 */
+  /* 头 ≈ 正方形（30×30），肩从 17% 处向外展开到接近全宽，
+     底边再收一脚 —— 比例对了才像人，差一点就成瓶子。 */
+  clip-path: polygon(
+    35% 0%, 64% 0%,
+    64% 13%, 66% 17%,
+    84% 22%, 86% 100%,
+    14% 100%, 16% 22%,
+    34% 17%, 36% 13%
+  );
+  background: linear-gradient(
+    180deg,
+    rgba(7, 7, 11, 0.94) 0%,
+    rgba(7, 7, 11, 0.86) 46%,
+    rgba(7, 7, 11, 0.6) 100%
+  );
+  filter: blur(4.6px);
+  animation: anomaly-breathe 5.2s ease-in-out infinite;
+}
+
+@keyframes anomaly-breathe {
+  0%, 100% { transform: translateY(0) scaleY(1); opacity: 0.9; }
+  50% { transform: translateY(-3px) scaleY(1.015); opacity: 1; }
+}
+
+/* 关灯后黑上黑，整只影子会彻底消失 ——
+   这里换成一点极暗的冷灰，只剩下"那里有东西站着"的轮廓。
+   看得见，但看不清，比全黑更难受。 */
+body.lights-off.anomaly-ghost::after {
+  background: linear-gradient(
+    180deg,
+    rgba(150, 164, 186, 0.22) 0%,
+    rgba(150, 164, 186, 0.12) 52%,
+    rgba(150, 164, 186, 0.04) 100%
+  );
+  filter: blur(5.2px);
+}
+
+/* ---------- 异象 B：墙在渗血 ---------- */
+body.anomaly-blood::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 13;
+  pointer-events: none;
+  background:
+    radial-gradient(36% 28% at 16% 20%, rgba(138, 6, 10, 0.6) 0%, rgba(138, 6, 10, 0) 68%),
+    radial-gradient(30% 24% at 84% 62%, rgba(104, 3, 8, 0.54) 0%, rgba(104, 3, 8, 0) 70%),
+    radial-gradient(130% 82% at 50% 112%, rgba(84, 0, 5, 0.6) 0%, rgba(84, 0, 5, 0) 64%),
+    linear-gradient(180deg, rgba(72, 6, 10, 0.14), rgba(38, 0, 4, 0.1));
+  mix-blend-mode: multiply;
+  animation: anomaly-pulse 6s ease-in-out infinite;
+}
+
+@keyframes anomaly-pulse {
+  0%, 100% { opacity: 0.88; }
+  50% { opacity: 1; }
+}
+
+/* 关灯后 multiply 在近黑上等于什么都没有 —— 换 screen，
+   血会变成黑暗里自己渗出来的一层暗红，正好是这时候该有的样子 */
+body.lights-off.anomaly-blood::before {
+  mix-blend-mode: screen;
+  opacity: 0.44;
+}
+
+/* 手机上 iPad 占 92vw，两侧只剩十几像素，站不下一个人 ——
+   窄屏收起黑影，只留全屏的血色。 */
+@media (max-width: 560px) {
+  body.anomaly-ghost::after {
+    display: none;
+  }
+}
+
+/* ---------- 眨眼之后的一句旁白 ----------
+   环境从第 1 天的纯白走到第 7 天的血红，一行固定颜色的字总有一头看不见。
+   所以给它一块深色底片：浅色字压在深底上，任何一天都读得清。 */
+.blink-note {
+  position: fixed;
+  left: 50%;
+  bottom: 96px;
+  z-index: 45;
+  margin: 0;
+  padding: 8px 18px;
+  border-radius: 999px;
+  /* 同样降级掉毛玻璃，改用更实的半透明底保证可读性 */
+  background: rgba(14, 16, 20, 0.88);
+  transform: translate(-50%, 8px);
+  font-family: var(--sans);
+  font-size: 12px;
+  line-height: 1.4;
+  letter-spacing: 0.2em;
+  text-indent: 0.2em;
+  text-align: center;
+  color: rgba(238, 242, 248, 0.94);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.32s ease, transform 0.32s ease;
+}
+
+.blink-note.is-on {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+body.lights-off .blink-note {
+  background: rgba(8, 10, 14, 0.78);
+}
+
+/* =========================================================
+   异象方位提示 / 逼近 / 昏迷
+   ---------------------------------------------------------
+   #anomaly-cue 与 #coma-screen 由 script.js 动态创建，这里只管长相。
+   cue 层 z-index 55：压住问卷(30)与旁白(45)，但让给结局(60)；
+   全程 pointer-events:none，转头、点按钮、眨眼都不受影响。
+   data-dir 决定"哪一边"，is-lv1/2/3 决定"逼近到什么程度"。
+   ========================================================= */
+.anomaly-cue {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.4s ease, visibility 0s linear 0.4s;
+}
+
+.anomaly-cue[data-dir] {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.4s ease, visibility 0s linear 0s;
+}
+
+.cue-edge,
+.cue-shape,
+.cue-dark {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* 压暗层垫在最底：整块屏幕掉多少亮度，全看它的 opacity */
+.cue-dark {
+  z-index: 1;
+  background: #000;
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+
+.anomaly-cue.is-lv1 .cue-dark { opacity: 0.2; }   /* 整体暗 20% */
+.anomaly-cue.is-lv2 .cue-dark { opacity: 0.38; }
+.anomaly-cue.is-lv3 .cue-dark {
+  opacity: 0.86;
+  transition: opacity 0.35s ease;
+}
+
+/* 第一桩异象只有一侧边缘在极暗地里呼吸，不仔细看会以为是坏点 */
+.cue-edge {
+  z-index: 2;
+  opacity: 0.5;
+  animation: cue-breathe 1.4s ease-in-out infinite;
+}
+
+.anomaly-cue[data-dir="left"] .cue-edge {
+  background: radial-gradient(26% 72% at 0% 50%,
+    rgba(126, 6, 13, 0.72) 0%, rgba(126, 6, 13, 0) 74%);
+}
+
+.anomaly-cue[data-dir="right"] .cue-edge {
+  background: radial-gradient(26% 72% at 100% 50%,
+    rgba(126, 6, 13, 0.72) 0%, rgba(126, 6, 13, 0) 74%);
+}
+
+.anomaly-cue[data-dir="up"] .cue-edge {
+  background: radial-gradient(70% 24% at 50% 0%,
+    rgba(126, 6, 13, 0.72) 0%, rgba(126, 6, 13, 0) 74%);
+}
+
+/* 中间挂钟 / iPad 黑影：暗红从屏幕上沿压下来，提示玩家看正前方 */
+.anomaly-cue[data-dir="center"] .cue-edge {
+  background: radial-gradient(64% 30% at 50% 6%,
+    rgba(126, 6, 13, 0.72) 0%, rgba(126, 6, 13, 0) 74%);
+}
+
+@keyframes cue-breathe {
+  0%, 100% { opacity: 0.16; }
+  50% { opacity: 0.62; }
+}
+
+.anomaly-cue.is-lv3 .cue-edge {
+  animation-duration: 0.18s;   /* 耳鸣那 1 秒，提示跟着抽搐 */
+}
+
+/* 第二级起：那一侧站着一个"男厕标识"式的黑色小人。
+   纯 CSS 拼装：没有图片、没有 clip-path 剪影、没有五官。
+   DOM 由 script.js 的 showGhost() 挂到对应的 #view-* 上，
+   所以它跟着场景一起滚出画面 —— 看错方向时不会黏在镜头上。 */
+.ghost-figure {
+  position: absolute;
+  width: 60px;
+  height: 150px;
+  opacity: 0;
+  transition:
+    opacity 1s ease,
+    transform 1s ease,
+    filter 1s ease;
+  pointer-events: none;
+  z-index: 100;
+}
+
+.ghost-figure.show {
+  opacity: 1;
+}
+
+/* 头：一个圆，不开眼不开嘴 */
+.ghost-head {
+  width: 36px;
+  height: 36px;
+  background: #000;
+  border-radius: 50%;
+  margin: 0 auto;
+}
+
+/* 躯干与四肢的连接盒 */
+.ghost-body {
+  position: relative;
+  width: 100%;
+  height: 114px;
+  margin-top: 4px;
+}
+
+/* 躯干：比四肢粗一点的竖线 */
+.ghost-torso {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 14px;
+  height: 60px;
+  background: #000;
+  border-radius: 4px;
+}
+
+/* 胳膊：两条斜线 */
+.ghost-arm-left,
+.ghost-arm-right {
+  position: absolute;
+  width: 8px;
+  height: 50px;
+  background: #000;
+  border-radius: 4px;
+  top: 5px;
+}
+.ghost-arm-left { left: 0; transform: rotate(30deg); }
+.ghost-arm-right { right: 0; transform: rotate(-30deg); }
+
+/* 腿：分开的竖线 */
+.ghost-leg-left,
+.ghost-leg-right {
+  position: absolute;
+  width: 12px;
+  height: 50px;
+  background: #000;
+  border-radius: 4px;
+  top: 60px;
+}
+.ghost-leg-left { left: 18px; }
+.ghost-leg-right { right: 18px; }
+
+/* 方位：左右站在地上，抬头则是倒挂在天花板上 */
+.ghost-pos-left { bottom: 30%; left: 5vw; transform-origin: 50% 100%; }
+.ghost-pos-right { bottom: 30%; right: 5vw; transform-origin: 50% 100%; }
+.ghost-pos-up {
+  /* 5vh 在 level-3（scale 2）时会把腿切出画面，10vh 保证倒挂全身可见 */
+  top: 10vh;
+  left: 50%;
+  transform: translateX(-50%) rotate(180deg);
+  transform-origin: 50% 50%;
+}
+
+/* 逼近等级：一级级放大，贴脸那一级轻微失焦 */
+.ghost-figure.level-1 { transform: scale(1.2); }
+.ghost-figure.level-2 { transform: scale(1.5); }
+.ghost-figure.level-3 { transform: scale(2); filter: blur(2px); }
+
+/* 倒挂时 rotate 不能丢：把 scale 拼进同一条 transform */
+.ghost-pos-up.level-1 { transform: translateX(-50%) rotate(180deg) scale(1.2); }
+.ghost-pos-up.level-2 { transform: translateX(-50%) rotate(180deg) scale(1.5); }
+.ghost-pos-up.level-3 { transform: translateX(-50%) rotate(180deg) scale(2); }
+
+/* ---------- 昏迷：全屏黑屏，盖过对话层，只有文字慢慢浮出来 ---------- */
+.coma-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 100001;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 24px;
+  background: #000;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.5s ease, visibility 0s linear 0.5s;
+}
+
+.coma-screen.is-open {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.5s ease, visibility 0s linear 0s;
+}
+
+.coma-text,
+.coma-sub {
+  margin: 0;
+  font-family: "SimSun", "宋体", serif;
+  text-align: center;
+  color: rgba(226, 231, 240, 0.86);
+}
+
+.coma-text {
+  font-size: clamp(23px, 4vw, 46px);
+  letter-spacing: 0.5em;
+  text-indent: 0.5em;
+  animation: coma-fade 2.1s ease-in-out both;
+}
+
+.coma-sub {
+  font-size: 13px;
+  letter-spacing: 0.22em;
+  text-indent: 0.22em;
+  color: rgba(160, 168, 182, 0.6);
+  animation: coma-fade 2.1s ease-in-out both;
+}
+
+@keyframes coma-fade {
+  0% { opacity: 0; }
+  28%, 72% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* ---------- 三个结局的色调 ---------- */
+.ending--black {
+  background: #08080b;
+}
+
+.ending--black .ending-day,
+.ending--black .ending-title,
+.ending--black .ending-meta,
+.ending--black .ending-text,
+.ending--braindead .ending-day,
+.ending--braindead .ending-title,
+.ending--braindead .ending-meta,
+.ending--braindead .ending-text {
+  color: #d8dce4;
+}
+
+.ending--braindead .ending-title {
+  color: #c8424c;
+  letter-spacing: 0.18em;
+}
+
+.ending--black .ending-btn,
+.ending--braindead .ending-btn {
+  border-color: rgba(220, 226, 236, 0.42);
+  color: #c4cad4;
+}
+
+.ending--black .ending-btn:hover,
+.ending--braindead .ending-btn:hover {
+  border-color: #ffffff;
+  color: #ffffff;
+}
+
+/* 脑死亡：极暗底 + 一圈将熄的暗红，像监护仪最后那条线 */
+.ending--braindead {
+  background:
+    radial-gradient(120% 90% at 50% 118%, rgba(104, 4, 10, 0.32) 0%, rgba(104, 4, 10, 0) 64%),
+    #030305;
+}
+
+.ending--braindead .ending-text {
+  font-size: clamp(18px, 2.2vw, 25px);
+  line-height: 2;
+}
+
+/* ---------- 结局 B：那句呓语之后，画面渐渐变红 ----------
+   "红"挂在结局层自己的伪元素上（z-index:-1，正好贴在本层背景之上、
+   正文之下），而不是像以前那样拿一层全屏遮罩一直压着：
+     · 遮罩 z-index 80 在正文上方，留着会把最后那几行对话一起盖掉；
+     · 退掉又会让红在文本中途消失，而这段红是要留到结局结束的。
+   放在底下，它就能既"渐渐变红"（1.2s 淡入），又始终托着文字。
+   is-red-lit 由 playEndingCue() 在红遮罩起播的同一帧加上，
+   两者一起淡入：遮罩先顶上、退场时露出的就是这层红底。
+   --------------------------------------------------------- */
+.ending--red::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    radial-gradient(
+      120% 100% at 50% 50%,
+      rgba(150, 12, 18, 0.38) 0%,
+      rgba(58, 0, 3, 0.96) 78%
+    ),
+    #260003;
+  transition: opacity 1.2s ease;
+}
+
+.ending--red.is-red-lit::before {
+  opacity: 1;
+}
+
+/* ---------- 小屏与减少动态 ---------- */
+@media (max-width: 560px) {
+  .coma-text { letter-spacing: 0.28em; text-indent: 0.28em; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cue-edge,
+  .coma-text,
+  .coma-sub {
+    animation: none;
+  }
+
+  .anomaly-cue,
+  .cue-dark,
+  .cue-shape,
+  .coma-screen,
+  .ghost-figure {
+    transition-duration: 0.01ms;
+  }
+}
+
+/* =========================================================
+   全屏心电图聊天（取代原护士弹窗）
+   ---------------------------------------------------------
+   压在病房 / 平板 / 结局 / 眼皮之上的最高层。
+   只在 body.is-briefing 期间可交互，关掉后连焦点一起收走。
+   ========================================================= */
+#dialog-screen {
+  position: fixed;
+  inset: 0;
+  /* 必须高于眼皮的 99999，否则眨眼时对话会被盖住 */
+  z-index: 100000;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  /* 深灰底：纯黑太像关机，灰底才像一块还在工作的监护屏 */
+  background:
+    radial-gradient(120% 92% at 50% 118%, rgba(84, 6, 12, 0.18) 0%, rgba(84, 6, 12, 0) 62%),
+    radial-gradient(90% 70% at 50% -20%, rgba(52, 4, 8, 0.14) 0%, rgba(52, 4, 8, 0) 70%),
+    #1e1e1e;
+  /* 显隐只动 opacity + visibility，不碰 display，避免整棵子树重排 */
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  will-change: opacity;
+  /* 淡出走完 0.5s 才撤焦点，Tab 不会摸进不可见的按钮 */
+  transition: opacity 0.5s ease, visibility 0s linear 0.5s;
+}
+
+#dialog-screen.show {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  /* 出现时 visibility 立刻生效，不等 0.5s */
+  transition: opacity 0.5s ease, visibility 0s linear 0s;
+}
+
+/* 心电图纸：格线 + 两条横向滚动的波 */
+.ekg-bg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  /* 灰底上 0.38 会白得刺眼，压到 0.15 才是"屏在跳"而不是"屏在发光" */
+  opacity: 0.15;
+  pointer-events: none;
+}
+
+.ekg-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-size: 46px 46px;
+  -webkit-mask-image: radial-gradient(100% 80% at 50% 50%, #000 30%, transparent 100%);
+  mask-image: radial-gradient(100% 80% at 50% 50%, #000 30%, transparent 100%);
+}
+
+.ekg-line {
+  position: absolute;
+  /* 文字集中在上半屏，主波线移到中间偏下填补空白 */
+  top: 65%;
+  left: 0;
+  width: 200%;
+  height: 100px;
+  display: flex;
+  transform: translateY(-50%);
+  animation: scrollEkg 4s linear infinite;
+}
+
+/* 每条线里放两份 SVG：整体宽 200%，左移 50% 正好是一份，
+   首尾都是平直的基线，所以循环点接得上。 */
+.ekg-line svg {
+  flex: 0 0 50%;
+  width: 50%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* 波形用整条 translateX 滚，不碰 stroke-dashoffset（那会每帧重算 SVG 路径）。
+   两条 SVG 首尾都是直线，平移到 -50% 无缝接上。 */
+.ekg-line path {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  /* 去掉 5px drop-shadow 发光：它让每条波每帧多走一次滤镜 */
+}
+
+.ekg-line-2 {
+  /* 底部再来一条，把最下沿的空白也填掉 */
+  top: 85%;
+  opacity: 0.5;
+  animation-name: scrollEkgSmall;
+  animation-duration: 6s;
+  animation-delay: -2s;
+}
+
+@keyframes scrollEkg {
+  0% { transform: translateY(-50%) translateX(0); }
+  100% { transform: translateY(-50%) translateX(-50%); }
+}
+
+@keyframes scrollEkgSmall {
+  0% { transform: translateY(-50%) scale(0.82) translateX(0); }
+  100% { transform: translateY(-50%) scale(0.82) translateX(-50%); }
+}
+
+/* ---------------- 聊天 UI ---------------- */
+.dialog-head {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: min(800px, 88vw);
+  margin: 0 auto;
+  padding: 32px 0 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  font-family: "Courier New", monospace;
+  font-size: 11px;
+  letter-spacing: 0.22em;
+  color: #8d8d93;
+}
+
+.dialog-day {
+  color: #e8e8ea;
+  font-weight: 700;
+}
+
+.dialog-role {
+  margin-left: auto;
+}
+
+.dialog-skip {
+  padding: 4px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 2px;
+  background: transparent;
+  color: #9a9aa0;
+  font-family: inherit;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease;
+}
+
+.dialog-skip:hover {
+  border-color: rgba(255, 255, 255, 0.44);
+  color: #eee;
+}
+
+.chat-container {
+  position: relative;
+  z-index: 2;
+  flex: 1 1 auto;
+  min-height: 0;
+  /* 固定可见高度：在顶栏与底部按钮之间撑满，内容再多也只在内部滚动，
+     不会把整块聊天区越撑越长、最后顶到屏幕外面。 */
+  height: 70vh;
+  /* 稍微收窄，文字不要拉得太长；整体从容器顶部往下留一段呼吸区，
+     下半屏交给心电图去填，避免头重脚轻。 */
+  width: 70%;
+  max-width: min(800px, 100vw);
+  /* 窄屏安全底座：PC 宽度维持 70%，这里只保证任何尺寸都不被内容撑破 */
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding-top: 15vh;
+  /* 底部留白：给"继续"按钮与它背后的渐变遮罩让出整块空间。
+     滚到底时最后一行停在距容器底 210px 处 —— 遮罩约 88px 高，
+     所以文字底部离遮罩顶还有 120px 上下，约 3 行（22px × 1.8 ≈ 40px/行）。
+     这段留白计入 scrollHeight，于是"贴底"就等于"停在安全距离上"。 */
+  padding-bottom: 210px;
+  /* scrollIntoView / 浏览器自动滚动时也把这段留白当成安全区，不会把
+     目标元素推到按钮底下 */
+  scroll-padding-bottom: 210px;
+  display: flex;
+  flex-direction: column;
+  /* 对话之间拉开距离，像一页翻开的旧文本文档 */
+  gap: 32px;
+  overflow-y: auto;
+  /* 强制干掉横向滚动条；长串英文 / 数字由 word-break 断行 */
+  overflow-x: hidden;
+  word-break: break-word;
+  scrollbar-width: none;
+  /* 平滑滚动由 JS 在"新气泡进场 / 整条打完"时显式指定 smooth；
+     这里保持 auto，逐字阶段才能瞬时贴底，不被 CSS 拖住。 */
+  scroll-behavior: auto;
+  /* 触屏沿用惯性滚动 */
+  -webkit-overflow-scrolling: touch;
+  /* 内容增长时不让浏览器的滚动锚定抢走底部位置，统一交给 JS 贴底 */
+  overflow-anchor: none;
+  /* 滚动到边界时不把整页一起拖着滚 */
+  overscroll-behavior: contain;
+}
+
+.chat-container::-webkit-scrollbar {
+  display: none;
+}
+
+/* 老式文本文档式的排版：没有气泡、没有圆角、没有左右分列，
+   也没有时间戳与角色配色。名字一行、内容一行，全部左对齐。 */
+.chat-msg {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  text-align: left;
+  background: transparent;
+  padding: 0;
+  /* 显式清空：不允许任何分隔线伪造成"聊天气泡"或名字下划线 */
+  border: none;
+  /* 文字由打字机逐字写进来，整条消息不再做淡入 */
+  opacity: 1;
+  transform: none;
+  animation: none;
+}
+
+/* 覆盖原本的左右分离 */
+.chat-msg.nurse,
+.chat-msg.me {
+  align-self: flex-start;
+  text-align: left;
+}
+
+.chat-msg .chat-name {
+  display: block;       /* 独占一行，绝不与内容同列 */
+  box-sizing: border-box;
+  max-width: 100%;
+  font-size: 16px;
+  font-weight: normal;  /* 去掉加粗 */
+  font-family: "SimSun", "宋体", sans-serif;
+  color: #888888;       /* 统一的深灰，护士与我完全一样 */
+  margin-bottom: 8px;
+  letter-spacing: 0;
+  border: none;         /* 名字下方那条横线从这里断掉 */
+  overflow-wrap: anywhere;
+}
+
+/* 彻底清除旧版的时间戳方括号伪元素，防止残留 [ ] */
+.chat-msg.nurse .chat-name::before,
+.chat-msg.nurse .chat-name::after,
+.chat-msg.me .chat-name::before,
+.chat-msg.me .chat-name::after {
+  content: none;
+}
+
+.chat-text {
+  display: block;       /* 与名字上下分行 */
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  font-size: 22px;      /* 放大字号，填满空间 */
+  color: #e0e0e0;       /* 纯白偏灰，老终端的字体色 */
+  font-family: "SimSun", "宋体", sans-serif;
+  line-height: 1.8;     /* 拉开行距 */
+  letter-spacing: 0;
+  white-space: pre-line;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  border: none;         /* 与 .chat-msg 一起清掉多余上下边框 */
+  /* 逐字写入时只让这一小块内容重绘，不惊动整个聊天区 */
+  will-change: contents;
+  min-height: 1.8em;
+}
+
+/* rAF 打字机写入的纯文本层：每帧只改它的 textContent */
+.typed-text {
+  display: inline;
+  max-width: 100%;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  will-change: contents;
+}
+
+/* 打字光标：跟着文字走，打完这一个字再落下一个。 */
+.cursor {
+  display: inline-block;
+  /* 宽度写死并夹住：行尾换行时光标不可能把容器顶宽 */
+  width: 2px;
+  max-width: 2px;
+  height: 1.1em;
+  background-color: #ffffff;
+  margin-left: 4px;
+  vertical-align: middle;
+  animation: blink 1s step-end infinite;
+  /* 闪烁只改 opacity，交给合成器，不触发重排 */
+  will-change: opacity;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+/* ---------------- 一条打完才出现的"继续" ---------------- */
+/* 底部栏本身不挡点击，只有按钮可点。
+   加一层由下往上的纯色渐变底板：文字从底下滚过时被这层压暗，
+   不会从按钮缝隙里透出来；pointer-events 仍为 none，点击照常落到按钮。 */
+.dialog-footer {
+  position: absolute;
+  bottom: 40px;
+  left: 0;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  z-index: 10;
+  pointer-events: none;
+  /* 上下各 22px：遮罩整块约 88px 高，按钮坐在里面，文字从上方滚过时
+     先被这层压掉，不会从按钮两侧或按钮背后透出来 */
+  padding: 22px 0;
+  /* 从底部纯色往上淡出：底部 78% 完全不透明，最后 22% 才化开，
+     滚动中的文字不会在按钮上缘留半截 */
+  background: linear-gradient(to top,
+    #1e1e1e 0%,
+    #1e1e1e 78%,
+    rgba(30, 30, 30, 0.9) 90%,
+    rgba(30, 30, 30, 0) 100%);
+}
+
+/* 打字中由 JS 设 display:none；打完切回 block，
+   每次重新进入渲染树都会重播一次淡入。 */
+.next-btn {
+  background: transparent;
+  border: 1px solid #444;
+  color: #888;
+  padding: 10px 40px;
+  font-size: 16px;
+  font-family: "SimSun", "宋体", sans-serif;
+  cursor: pointer;
+  letter-spacing: 4px;
+  text-indent: 4px;
+  pointer-events: auto;
+  animation: next-fade-in 0.3s ease both;
+}
+
+.next-btn:hover {
+  border-color: #aaa;
+  color: #fff;
+}
+
+@keyframes next-fade-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (max-width: 560px) {
+  .dialog-head {
+    width: 92vw;
+    padding: 22px 0 13px;
+    font-size: 9px;
+    letter-spacing: 0.14em;
+  }
+
+  .chat-container {
+    width: 92vw;
+    gap: 22px;
+    padding-top: 12vh;
+  }
+
+  .chat-msg {
+    width: 100%;
+    max-width: none;
+  }
+
+  .chat-msg .chat-name {
+    font-size: 14px;
+    margin-bottom: 6px;
+  }
+
+  .chat-text {
+    font-size: 18px;
+    letter-spacing: 0;
+  }
+
+  .dialog-footer {
+    bottom: 28px;
+  }
+
+  .next-btn {
+    padding: 9px 30px;
+    font-size: 15px;
+    letter-spacing: 3px;
+    text-indent: 3px;
+  }
+}
+
+/* =========================================================
+   窄屏聊天界面修复（≤768px）
+   ---------------------------------------------------------
+   PC 端完全沿用上面的 70% / max-width:800px 老文档排版。
+   这里只处理手机与小窗口：横向溢出、长句断行、顶部挤压、
+   底部按钮遮挡、名字下方残线。仍是黑灰纯文本，没有气泡。
+   真实 DOM 用 .dialog-head / .dialog-skip，同时保留设计稿
+   里的 .dialog-header / .dialog-skip-btn 别名，避免选择器落空。
+   ========================================================= */
+@media (max-width: 768px) {
+  /* clip 不会像 hidden 那样把另一轴变成 auto，不会多出纵向滚动条 */
+  #dialog-screen {
+    overflow-x: clip;
+  }
+
+  /* 1. 顶部栏：允许换行，跳过按钮不被挤掉；顺手去掉那条横线 */
+  .dialog-head,
+  .dialog-header {
+    width: 100% !important;
+    max-width: 100vw !important;
+    box-sizing: border-box;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 16px !important;
+    border-bottom: none !important;
+    font-size: 11px !important;
+    letter-spacing: 0.08em !important;
+    line-height: 1.5;
+  }
+
+  .dialog-day {
+    font-size: 12px !important;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .dialog-role {
+    margin-left: 0 !important;
+    overflow-wrap: anywhere;
+  }
+
+  .dialog-skip,
+  .dialog-skip-btn {
+    flex: 0 0 auto !important;
+    margin-left: auto !important;
+    padding: 4px 12px !important;
+    font-size: 12px !important;
+    letter-spacing: 0.06em !important;
+    white-space: nowrap;
+  }
+
+  /* 2. 聊天容器：两侧留白收窄，正文占满可用宽度 */
+  .chat-container {
+    width: 100% !important;
+    max-width: 100vw !important;
+    box-sizing: border-box;
+    padding-left: 16px !important;
+    padding-right: 16px !important;
+    padding-top: 60px !important;
+    /* 给底部"继续"按钮让位：小屏字号 18px、行高 1.6 ≈ 29px/行，
+       150px 留白滚到底后约剩 3 行空隙，既不贴按钮也不浪费屏幕 */
+    padding-bottom: 150px !important;
+    scroll-padding-bottom: 150px;
+    gap: 24px !important;
+    overflow-x: hidden !important;
+    word-break: break-word !important;
+  }
+
+  .chat-msg {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    border: none !important;
+  }
+
+  .chat-msg .chat-name {
+    box-sizing: border-box !important;
+    max-width: 100%;
+    font-size: 15px !important;
+    line-height: 1.5 !important;
+    margin-bottom: 4px !important;
+    border: none !important;
+    overflow-wrap: anywhere;
+  }
+
+  /* 3. 字号与行高：小屏稍收，长句自然换行，右边不被切 */
+  .chat-text {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    font-size: 18px !important;
+    line-height: 1.6 !important;
+    min-height: 1.6em !important;
+    border: none !important;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .typed-text {
+    display: inline;
+    max-width: 100%;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  /* 光标去掉左外边距：行尾恰好断行时不会把 6px 顶到下一行 */
+  .cursor {
+    margin-left: 0 !important;
+    margin-right: 0 !important;
+    width: 2px !important;
+    max-width: 2px !important;
+    vertical-align: -0.12em !important;
+  }
+
+  .dialog-footer {
+    bottom: 20px !important;
+    box-sizing: border-box;
+    /* 上下留出内边距：渐变遮罩才有高度，文字从上方滚过时被压掉，
+       不会从按钮两侧或按钮背后透出来 */
+    padding: 16px 16px 18px;
+  }
+
+  .next-btn {
+    max-width: 100%;
+    padding: 9px 24px !important;
+    font-size: 15px !important;
+    letter-spacing: 2px !important;
+    text-indent: 2px !important;
+  }
+}
+
+/* =========================================================
+   平移期间的动画冻结
+   ---------------------------------------------------------
+   JS 在手动切视角时给 body 加 .is-switching，惊吓转头时已有
+   .is-forced-look。两种状态下都暂停场景里的高频动画：
+   窗帘摆动、褶皱流动、窗外路人、挂钟秒针、灯绳微摆。
+   用 paused 而不是 animation:none —— 动画停在当前帧，
+   转头结束后从原处继续，不会跳回起点闪一下。
+   心电图不在平移路径上（对话时方向键被锁），无需处理。
+   ========================================================= */
+body.is-switching .curtain,
+body.is-switching .curtain-fold,
+body.is-switching .passer,
+body.is-switching .clock-hand,
+body.is-switching .pull-cord,
+body.is-forced-look .curtain,
+body.is-forced-look .curtain-fold,
+body.is-forced-look .passer,
+body.is-forced-look .clock-hand,
+body.is-forced-look .pull-cord {
+  animation-play-state: paused;
+}
+
+/* =========================================================
+   无障碍：减少动态
+   ========================================================= */
+@media (prefers-reduced-motion: reduce) {
+  /* 平移已经没有 CSS transform 过渡可改；
+     JS 侧的 scrollTo() 会把 behavior 从 smooth 降级为 auto。 */
+  .door {
+    transition-duration: 0.2s;
+  }
+
+  .curtain,
+  .curtain-fold {
+    animation: none;
+  }
+
+  /* 灯绳不再自己晃，但拉下去的那一下要留着，否则没有手感 */
+  .pull-cord {
+    animation: none;
+  }
+
+  .pull-cord.is-pulling {
+    animation-duration: 0.2s;
+  }
+
+  .window.is-rattling,
+  .window.is-rattling .passer,
+  .ghost.is-on {
+    animation-duration: 0.25s;
+  }
+
+  /* 心电图停住，但波形还在；逐条浮现改成直接出现 */
+  .ekg-line,
+  .ekg-line-2 {
+    animation: none;
+  }
+
+  .cursor {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+/* =========================================================
+   场景物件点击：窗户 / 床头柜 / 挂钟 / 门 / 储物柜 / 病例纸
+   ---------------------------------------------------------
+   六件物品共用 .clickable-item，光标、悬停、按下反馈完全一致。
+   动效克制到近乎无声：提亮 9% + 放大 2%，按下压到 98.5%。
+
+   ⚠️ 缩放必须写在独立的 scale 属性，不能写进 transform：
+      窗户 / 挂钟靠 translateX(-50%) 定位，门靠 rotateY 做 3.4s
+      开门动画，病例纸靠 rotate(5deg) 倾斜。覆盖 transform
+      会把定位与动画一并抹掉；scale 与 transform 相乘，各走各的。
+   ========================================================= */
+.clickable-item {
+  cursor: pointer;
+  transition: filter 0.2s ease, scale 0.2s ease;
+}
+
+.clickable-item:hover {
+  filter: brightness(1.09);
+  scale: 1.02;
+}
+
+.clickable-item:active {
+  filter: brightness(0.93);
+  scale: 0.985;
+}
+
+.clickable-item:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.62);
+  outline-offset: 3px;
+}
+
+/* 门原有的 3.4s 开门曲线不能被统一反馈覆盖：
+   这里只把 filter / scale 并进去，transform 仍留给开门动画。 */
+.door.clickable-item {
+  transition:
+    transform 3.4s cubic-bezier(0.22, 0.8, 0.25, 1),
+    filter 0.2s ease,
+    scale 0.2s ease;
+}
+
+/* ---------- 病例纸：门右侧墙上的一张病历，纯 CSS 无图片 ----------
+   尺寸按屏宽自适应：PC 最大 90×120（约门高的 1/4），手机维持 80×106。
+   下限刻意保留 80×106：这次只收 PC 端，移动端尺寸一点不变。
+   定位不再写死 right:25% —— 门是居中的，门右缘距屏幕右边
+   = 50% - --door-w/2。纸张右缘减去自身宽度和一条缝隙，
+   才能在任何宽度下都贴在门右侧墙上，而不是压在门扇上。 */
+.wall-paper {
+  --paper-w: clamp(80px, 8vw, 90px);
+
+  position: absolute;
+  top: 35%;
+  right: max(
+    8px,
+    calc(50% - var(--door-w) / 2 - var(--paper-w) - clamp(10px, 2vw, 28px))
+  );
+  width: var(--paper-w);
+  height: clamp(106px, 10.6vw, 120px);
+  background: #fdfdfd;
+  border: 1px solid #ccc;
+  box-shadow: 2px 4px 10px rgba(0, 0, 0, 0.1);
+  transform: rotate(5deg);
+  z-index: 10;
+  /* 倾斜角度是纸张的静态身份，悬停/按下只走统一的 scale + brightness，
+     不再单独改 rotate、不再加深阴影 —— 六件物品手感才一致。 */
+}
+
+/* 横格线：一条 1px 灰线 + 7px 空隙，循环铺满内框 */
+.wall-paper::before {
+  content: "";
+  position: absolute;
+  inset: 10px;
+  background: repeating-linear-gradient(
+    to bottom,
+    #ddd 0px,
+    #ddd 1px,
+    transparent 1px,
+    transparent 8px
+  );
+  pointer-events: none;
+}
+
+/* 右下角一枚淡红印章，暗示这是"病例"而不是白纸 */
+.wall-paper::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  bottom: 7px;
+  width: 15px;
+  height: 15px;
+  border: 1px solid rgba(148, 22, 28, 0.48);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.paper-title {
+  position: absolute;
+  top: 6px;
+  left: 9px;
+  font: 8px/1 "SimSun", "宋体", serif;
+  letter-spacing: 1px;
+  color: #555;
+  pointer-events: none;
+}
+
+/* 超窄竖屏（≤360px）：门固定 190px 宽，门右侧只剩几十像素墙面，
+   80px 的纸仍会压到门上，这里再收一档并贴到墙边。 */
+@media (max-width: 360px) {
+  .wall-paper {
+    --paper-w: 56px;
+    height: 74px;
+    top: 32%;
+    right: 4px;
+  }
+}
+
+/* 手机横屏：高度吃紧，纸张缩成小卡片，位置仍按门右缘实算，
+   不用固定百分比，免得宽高比一变就漂到门上。 */
+@media (orientation: landscape) and (max-height: 500px) {
+  .wall-paper {
+    --paper-w: 60px;
+    height: 80px;
+    top: 30%;
+    right: max(4px, calc(50% - var(--door-w) / 2 - 60px - 16px));
+  }
+}
+
+/* =========================================================
+   物品独白字幕：底部居中，像从黑暗里浮出来的一句话
+   ---------------------------------------------------------
+   z-index 99999：压过病房(0)、问卷(30)、导航(40)、异象(55)、
+   结局(60)，但让给对话层(100000)与昏迷黑屏(100001) ——
+   那两层开着时本来也不允许触发物品独白。
+   pointer-events:none，永远不会抢按钮和问卷的点击。
+   ========================================================= */
+#subtitle-box {
+  position: fixed;
+  bottom: 15%;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  max-width: min(84vw, 760px);
+  background: rgba(0, 0, 0, 0.7);
+  color: #ffffff;
+  font-family: "SimSun", "宋体", serif;
+  font-size: 20px;
+  line-height: 1.7;
+  padding: 12px 30px;
+  border-radius: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.5s ease;
+  z-index: 99999;
+  text-align: center;
+  letter-spacing: 2px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+}
+
+#subtitle-box.show {
+  opacity: 1;
+}
+
+@media (max-width: 560px) {
+  #subtitle-box {
+    font-size: 16px;
+    padding: 10px 18px;
+    bottom: 18%;
+    letter-spacing: 1px;
+  }
+}
+
+/* =========================================================
+   第 7 天：整个房间沉进血红与纯黑，只有 iPad 还在发白光
+   ---------------------------------------------------------
+   css/desktop.css 里的 body.day-7 负责底色与颗粒；这里只补
+   "平板是唯一光源"这一点，选择器保持两级以上，避免被后加载的
+   desktop.css 的同名规则盖掉。
+   ========================================================= */
+body.day-7 .scroll-container.room-world {
+  filter: saturate(1.35) brightness(0.62) contrast(1.12);
+}
+
+/* 第 7 天手动拉灯绳：关灯态必须压过上面的开灯滤镜。
+   两者的特异性原本一样，谁写在后面谁赢；这里用 day-7 + lights-off
+   双类名把语义写死，关灯后房间照样沉到和其他天一样的黑。 */
+body.day-7.lights-off .scroll-container.room-world {
+  filter: brightness(0.18) saturate(0.9);
+}
+
+body.day-7 .questionnaire::before {
+  /* 房间亮度回调：恢复原本的纯白外溢光，让 iPad 周围重新有光感。
+     注意这里只恢复"环境光"，#question-card 本身的滤镜保持压暗不变。 */
+  background: radial-gradient(
+    closest-side,
+    rgba(255, 255, 255, 0.5) 0%,
+    rgba(255, 255, 255, 0.14) 52%,
+    rgba(255, 255, 255, 0) 100%
+  );
+}
+
+body.day-7 .questionnaire .card {
+  background-color: #ffffff;
+  background-image:
+    radial-gradient(122% 104% at 50% 26%, #ffffff 0%, #ffffff 72%, #fbfcff 100%),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.06) 0 1px, rgba(255, 255, 255, 0) 1px 3px),
+    linear-gradient(158deg, #eaebef 0%, #aeb2bb 34%, #6f737c 74%, #d7dae0 100%);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.86),
+    0 0 40px 12px rgba(255, 255, 255, 0.46),
+    0 0 140px 46px rgba(255, 255, 255, 0.17),
+    0 18px 36px -14px rgba(12, 18, 28, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.5);
+}
+
+/* 已移除 Day7 全屏暗角：用户反馈房间过暗，四周恢复到暗角加入前的
+   原始亮度与颜色。房间仍由 desktop.css 的 body.day-7 变量着色，
+   巨影照常在暗红背景里若隐若现；iPad 自身的压暗滤镜保持不变。 */
+
+/* iPad 不再是白光板，而是黑屋里一块微弱发红的屏。
+   brightness 0.6 压住刺眼白底，contrast 1.2 留住黑字边缘，
+   sepia 0.2 让它偏暖；白边换成暗框 + 一圈很淡的红光。 */
+body.day-7 #question-card {
+  filter: brightness(0.6) contrast(1.2) sepia(0.2) !important;
+  box-shadow: 0 0 30px rgba(255, 0, 0, 0.2) !important;
+  border-color: #222 !important;
+}
+
+/* =========================================================
+   结局过场：白光 / 红化 / 黑屏，压在结局层上方
+   ========================================================= */
+.ending-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: #ffffff;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.8s ease;
+}
+
+.ending-flash.is-visible {
+  opacity: 1;
+}
+
+.ending-flash--white {
+  background: #ffffff;
+}
+
+.ending-flash--red {
+  background:
+    radial-gradient(100% 90% at 50% 50%, rgba(180, 18, 22, 0.5) 0%, rgba(74, 0, 4, 0.94) 78%),
+    #3d0004;
+  transition-duration: 1.2s;
+}
+
+.ending-flash--black {
+  background: #000000;
+  transition-duration: 0.35s;
+}
+
+/* "画面渐渐变红"：先给房间和问卷套滤镜，再放结局遮罩 */
+body.is-ending-red .scroll-container.room-world,
+body.is-ending-red .questionnaire {
+  filter: sepia(1) saturate(6) hue-rotate(-28deg) brightness(0.42) contrast(1.25);
+}
+
+/* =========================================================
+   结局正文：全屏黑底逐行打字机
+   ---------------------------------------------------------
+   .ending--typed 由 showEnding() 挂上。结局名已经在最后一行
+   打出，所以隐藏原来的标题位，避免同一句话出现两次。
+   ========================================================= */
+/* 后加载的 desktop.css 也有 .ending / .ending--black .ending-text，
+   这里用三级以上的选择器压住它的字号、行高与留白。 */
+body .ending.ending--typed {
+  justify-content: flex-start;
+  gap: 20px;
+  padding-top: 8vh;
+  overflow-y: auto;
+}
+
+.ending.ending--typed .ending-title {
+  display: none;
+}
+
+.ending.ending--black.ending--typed .ending-text {
+  max-width: min(92vw, 880px);
+  font-size: clamp(15px, 1.65vw, 20px);
+  font-weight: 400;
+  line-height: 1.9;
+  letter-spacing: 0.08em;
+  text-align: center;
+  white-space: normal;
+}
+
+.ending.ending--typed .ending-line {
+  margin: 0;
+  min-height: 1.9em;
+}
+
+/* 逐行播放时留出呼吸：上一行打完停 1000ms，视觉上也别挤在一起。
+   .ending-line--final 的 margin-top 在后面专门定义，优先级更高，
+   不会被这条通用相邻规则吃掉。 */
+.ending.ending--typed .ending-line + .ending-line {
+  margin-top: 0.85em;
+}
+
+/* =========================================================
+   异象三阶段：剧本专属视觉（与 script.js 的 visual-* token 一一对应）
+   ---------------------------------------------------------
+   旧 cue 层在 3 级会把整屏压到 0.86 黑，实体变化根本看不见。
+   剧本异象统一降到 0.42：仍压抑，但窗帘 / 人影 / 钟 / 柜 / 血都看得清。
+   只有旧调试口 ghost / blood 继续用原来的全黑逼近。
+   ========================================================= */
+body[data-anomaly-type="glass"] .anomaly-cue.is-lv3 .cue-dark,
+body[data-anomaly-type="glass_curtain"] .anomaly-cue.is-lv3 .cue-dark,
+body[data-anomaly-type="locker"] .anomaly-cue.is-lv3 .cue-dark,
+body[data-anomaly-type="door"] .anomaly-cue.is-lv3 .cue-dark,
+body[data-anomaly-type="clock"] .anomaly-cue.is-lv3 .cue-dark,
+body[data-anomaly-type="tablet"] .anomaly-cue.is-lv3 .cue-dark {
+  opacity: 0.42;
+}
+
+body[data-anomaly-type="tablet"] .anomaly-cue.is-lv3 .cue-dark {
+  opacity: 0.3;
+}
+
+/* ---------- 左侧 · 敲玻璃：玻璃先蒙一层微红的水汽 ----------
+   只保留"玻璃发红"这一层气氛。原来那三道斜向的裂纹线
+   （给 ::after 叠 linear-gradient 画出来的）以及跟着裂纹
+   一抖一抖的整扇窗震动，已经随 glass-crack 这条 token 一起删干净了 ——
+   左窗的异象主体换成了玻璃里的人影，不再走"裂开"这条路。 */
+body.visual-glass-frost #view-left .window-glass::before {
+  opacity: 0.9;
+  background-image:
+    radial-gradient(
+      58% 46% at 50% 52%,
+      rgba(148, 10, 18, 0.2) 0%,
+      rgba(148, 10, 18, 0) 72%
+    ),
+    repeating-linear-gradient(
+      96deg,
+      rgba(255, 255, 255, 0.5) 0 1px,
+      rgba(255, 255, 255, 0) 1px 22px
+    );
+}
+
+/* ---------- 左侧 · 窗外的人影：三阶渐进 ----------
+   "在不在场"由 visual-window-ghost 这个 token 决定；
+   "多清楚 / 多大多近"全部由 body 上的 anomaly-stage-1/2/3 决定：
+     阶 1  0.34 不透明 + 9px 模糊 + 0.92 倍 —— 窗外远处的模糊黑影
+     阶 2  0.72 不透明 + 3px 模糊 + 1.15 倍 —— 走近了，轮廓开始认得出
+     阶 3  全实心 + 0 模糊 + 1.50 倍 —— 头快顶到窗棂，整个人贴在玻璃上
+   为什么两个类一起卡：
+     阶段类（anomaly-stage-N）是全局的，时钟、储物柜的异象也会挂上它。
+     只写 body.anomaly-stage-1 .window-ghost 的话，敲柜子也会让窗户里
+     冒出人影。所以再叠一个 visual-window-ghost —— 只有 left + glass
+     这套视觉才会点亮它。
+   --------------------------------------------------------- */
+.window-ghost {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  z-index: 2;
+  /* 尺寸全按玻璃的百分比走：窗大窗小人影跟着变，不会出现"小窗巨影"。
+     宽 30% / 高 64% 是为了保住人的比例（约 1 : 2.1），
+     三阶放大到 1.5 倍时正好顶满玻璃高度、又不至于把头切掉。 */
+  width: 30%;
+  height: 64%;
+  /* 隐身态：压到窗台下面、缩一圈、糊成一片 ——
+     类名被摘掉时它回到这里，而不是从"贴脸"直接跳回原位闪一下 */
+  opacity: 0;
+  filter: blur(14px);
+  transform: translateX(-50%) translateY(24px) scale(0.72);
+  transform-origin: 50% 100%;
+  pointer-events: none;
+  /* ⚠️ 这条过渡是给"退场"用的：眨眼成功 / 换天时类名被摘掉，
+     0.22 秒内必须彻底看不见，不能让人影用 2.2 秒慢慢淡出。
+     入场由下面那条更长的覆盖 —— transition-duration 取的是
+     "变化之后"的样式，所以加类时慢、摘类时快。 */
+  transition:
+    opacity 0.22s linear,
+    filter 0.22s linear,
+    transform 0.22s linear;
+}
+
+/* 在场：把过渡拉长，人影是慢慢渗出来的，不是弹出来的。
+   2.2 秒刚好在"下一档（5 秒后）"之前落定：玩家看完一阶的模糊，
+   它才在第二拍变清楚 —— 比 3 秒更贴合 5/10/15 秒的节拍表。 */
+body.visual-window-ghost .window-ghost {
+  transition:
+    opacity 2.2s cubic-bezier(0.33, 0, 0.25, 1),
+    filter 2.2s cubic-bezier(0.33, 0, 0.25, 1),
+    transform 2.2s cubic-bezier(0.19, 1, 0.22, 1);
+}
+
+/* 阶段 1：模糊的远影 */
+body.visual-window-ghost.anomaly-stage-1 .window-ghost {
+  opacity: 0.34;
+  filter: blur(9px);
+  transform: translateX(-50%) translateY(18px) scale(0.92);
+}
+
+/* 阶段 2：逐渐清晰，靠近 */
+body.visual-window-ghost.anomaly-stage-2 .window-ghost {
+  opacity: 0.72;
+  filter: blur(3px);
+  transform: translateX(-50%) translateY(8px) scale(1.15);
+}
+
+/* 阶段 3：完全清晰，巨大，贴在玻璃上 */
+body.visual-window-ghost.anomaly-stage-3 .window-ghost {
+  opacity: 1;
+  filter: blur(0);
+  transform: translateX(-50%) translateY(0) scale(1.5);
+}
+
+/* 退场不在这里写类：眨眼成功 / 换天要求"瞬间消失"，
+   而阶段类 body.visual-window-ghost.anomaly-stage-3 .window-ghost
+   的优先级已经压过任何单类选择器。所以那一下由 script.js 的
+   resetWindowGhost() 用内联样式钉死 opacity:0 + transition:none，
+   强制重排后再撤掉内联 —— 三个数刚好和这里的基础态一致，
+   撤掉时不会反弹，人影就停在"完全看不见"的那一帧。 */
+
+/* 头：一个圆，不开眼不开嘴 */
+.window-ghost .ghost-head {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 37%;
+  aspect-ratio: 1 / 1.06;
+  margin: 0;
+  transform: translateX(-50%);
+  background: #000;
+  border-radius: 50%;
+}
+
+/* 躯干 + 四肢的定位盒：从头的下沿一直落到窗台。
+   top 必须略小于头高（头宽 37% × 1.06 ≈ 容器高的 14.5%），
+   让脖子那里压住 1% —— 留白的话，三阶放大后脑袋会跟肩膀断开。 */
+.window-ghost .ghost-body {
+  position: absolute;
+  top: 13.4%;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  height: auto;
+  margin: 0;
+}
+
+/* 躯干：上宽下窄的一块，肩线用大圆角带出来 */
+.window-ghost .ghost-torso {
+  position: absolute;
+  top: 0;
+  left: 18%;
+  right: 18%;
+  width: auto;
+  height: 58%;
+  transform: none;
+  background: #000;
+  border-radius: 44% 44% 8% 8% / 16% 16% 4% 4%;
+}
+
+/* 胳膊：两条向外张的细条，压在躯干边上，剪影才不是一根柱子 */
+.window-ghost .ghost-arm-l,
+.window-ghost .ghost-arm-r {
+  position: absolute;
+  top: 1%;
+  width: 16%;
+  height: 44%;
+  background: #000;
+  border-radius: 999px;
+  transform-origin: 50% 6%;
+}
+
+.window-ghost .ghost-arm-l { left: 4%; transform: rotate(7deg); }
+.window-ghost .ghost-arm-r { right: 4%; transform: rotate(-7deg); }
+
+/* 腿：从躯干下摆伸出来，中间留一道透光的缝 */
+.window-ghost .ghost-leg-l,
+.window-ghost .ghost-leg-r {
+  position: absolute;
+  top: 54%;
+  bottom: 0;
+  width: 21%;
+  background: #000;
+  border-radius: 2px 2px 26% 26%;
+}
+
+.window-ghost .ghost-leg-l { left: 22%; }
+.window-ghost .ghost-leg-r { right: 22%; }
+
+/* 减弱动效：2.2 秒的慢显形也算"动画"，系统要求少动效时直接跳到该在的位置。
+   选择器必须和上面那条入场过渡同权重（body + 两个类），
+   否则会被 body.visual-window-ghost .window-ghost 压回去。 */
+@media (prefers-reduced-motion: reduce) {
+  body.visual-window-ghost .window-ghost {
+    transition-duration: 0.01ms;
+  }
+}
+
+/* ---------- Day 3 题 9 三阶：窗帘自动合上 ---------- */
+body.visual-curtain-closed #view-left .curtain {
+  animation: none;
+  transform: none;
+  z-index: 6;
+  transition:
+    left 0.9s cubic-bezier(0.3, 0.85, 0.35, 1),
+    right 0.9s cubic-bezier(0.3, 0.85, 0.35, 1),
+    width 0.9s cubic-bezier(0.3, 0.85, 0.35, 1);
+}
+
+body.visual-curtain-closed #view-left .curtain-left {
+  left: calc(50% - var(--win-w) / 2 - 8px);
+  width: calc(var(--win-w) / 2 + 8px);
+}
+
+body.visual-curtain-closed #view-left .curtain-right {
+  right: calc(50% - var(--win-w) / 2 - 8px);
+  width: calc(var(--win-w) / 2 + 8px);
+}
+
+body.visual-curtain-closed #view-left .curtain-fold {
+  animation: none;
+}
+
+/* ---------- 帘下黑腿：已并入窗内人影 ----------
+   原来这里还有一套 .anomaly-legs（两条从窗帘下摆伸出来的黑腿），
+   是"敲玻璃"那条异象的三阶收尾。现在三阶的主体换成玻璃里那个人影，
+   人影自己带着腿 —— 两套腿叠在同一块窗台上会变成四条腿的怪物，
+   所以整套黑腿的 DOM（ensureAnomalyLayers 里那段）与样式一并删掉。
+   要恢复"帘下伸腿"的话，把它做成人影之后单独的一档，别和人影同帧。 */
+
+/* ---------- 中间 · 时钟异常 ---------- */
+/* 一阶：秒针走快、发红，配合音量表里更大的滴答声 */
+body.visual-clock-hand-twitch #view-center .wall-clock .clock-face::after {
+  animation-duration: 6s;
+  background: linear-gradient(180deg, #e0524b 0%, #9c241f 100%);
+  box-shadow: 0 0 9px rgba(190, 38, 34, 0.72);
+}
+
+/* 二阶：指针倒转 + 整只钟震动 */
+body.visual-clock-reverse-shake #view-center .wall-clock {
+  animation: clock-shake 0.12s linear infinite;
+}
+
+body.visual-clock-reverse-shake #view-center .wall-clock .clock-face::after {
+  animation: clock-reverse 5s steps(60) infinite;
+}
+
+body.visual-clock-reverse-shake #view-center .hour-hand {
+  animation: hour-hand-reverse 12s linear infinite;
+}
+
+body.visual-clock-reverse-shake #view-center .minute-hand {
+  animation: minute-hand-reverse 8s linear infinite;
+}
+
+@keyframes clock-shake {
+  0%, 100% { transform: translateX(-50%) translateX(-1.5px) rotate(-1deg); }
+  50% { transform: translateX(-50%) translateX(1.5px) rotate(1deg); }
+}
+
+@keyframes clock-reverse {
+  to { transform: translateX(-50%) rotate(-360deg); }
+}
+
+@keyframes hour-hand-reverse {
+  from { transform: translateX(-50%) rotate(45deg); }
+  to { transform: translateX(-50%) rotate(-315deg); }
+}
+
+@keyframes minute-hand-reverse {
+  from { transform: translateX(-50%) rotate(180deg); }
+  to { transform: translateX(-50%) rotate(-180deg); }
+}
+
+/* 三阶：钟面开裂、整只钟坠到地面线上 */
+body.visual-clock-fallen #view-center .wall-clock {
+  animation: none;
+  top: calc(var(--ground) - var(--clock-size) - 10px);
+  transform: translateX(-50%) translateY(6px) rotate(104deg);
+  transform-origin: 50% 92%;
+  transition:
+    top 0.75s cubic-bezier(0.28, 0.86, 0.32, 1),
+    transform 0.75s cubic-bezier(0.28, 0.86, 0.32, 1);
+}
+
+body.visual-clock-fallen #view-center .wall-clock .clock-face::after {
+  animation: none;
+  transform: translateX(-50%) rotate(214deg);
+}
+
+body.visual-clock-fallen #view-center .wall-clock .hour-hand {
+  animation: none;
+  transform: translateX(-50%) rotate(160deg);
+}
+
+body.visual-clock-fallen #view-center .wall-clock .minute-hand {
+  animation: none;
+  transform: translateX(-50%) rotate(35deg);
+}
+
+body.visual-clock-fallen #view-center .wall-clock::after {
+  background:
+    linear-gradient(58deg, transparent 49%, rgba(18, 18, 20, 0.78) 49.5%, transparent 50%),
+    linear-gradient(122deg, transparent 49.2%, rgba(18, 18, 20, 0.6) 49.7%, transparent 50.2%),
+    radial-gradient(120% 120% at 30% 10%, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0) 44%);
+}
+
+/* ---------- 右侧 · 储物柜 ---------- */
+body.visual-locker-rattle-faint #view-right .hospital-locker {
+  animation: locker-rattle 0.18s steps(2) 3;
+}
+
+body.visual-locker-door-shake #view-right .hospital-locker {
+  animation: locker-shake 0.11s steps(2) infinite;
+  transform-origin: 50% 100%;
+}
+
+body.visual-locker-door-shake #view-right .locker-door {
+  transform: perspective(600px) rotateY(-9deg);
+}
+
+/* 三阶：柜子直接倒在地上 */
+body.visual-locker-fallen #view-right .hospital-locker {
+  animation: none;
+  transform-origin: 100% 100%;
+  transform: rotate(78deg) translateY(10%);
+  transition: transform 0.7s cubic-bezier(0.25, 0.8, 0.3, 1);
+}
+
+body.visual-locker-fallen #view-right .hospital-locker::after {
+  opacity: 0.95;
+  transform: scaleX(1.8);
+}
+
+@keyframes locker-rattle {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(-2px); }
+}
+
+@keyframes locker-shake {
+  0%, 100% { transform: translateX(-2px) rotate(-0.8deg); }
+  50% { transform: translateX(2px) rotate(0.8deg); }
+}
+
+/* ---------- 右侧 · 门底血泊（纯 CSS 不规则椭圆叠加） ----------
+   旧版是一条 left/right:6px 的矩形血条 + 一个 radial-gradient 大圆，
+   看着像贴了块红色胶带。现在换成：
+     .blood-drip  门缝里往下淌的一道窄血（圆头、有厚度）
+     .blood-pool  地上的主血泊 + 5 片 .blood-lobe 椭圆瓣
+   所有瓣都只靠 border-radius / radial-gradient 画，没有图片、没有 SVG。
+   显隐由 body.visual-door-blood 把关，大小由 body.anomaly-stage-N 推进；
+   ⚠️ 不能只写 body.anomaly-stage-N：阶段类是全局的，敲柜子/时钟时
+      也会挂上，不卡 token 的话右门会平白无故渗血。 */
+.door-blood {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* 门缝里流下来的血：底边圆头，越往下越暗，像挂在门板上的一道水痕 */
+.blood-drip {
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  width: 30px;
+  height: 0;
+  opacity: 0;
+  transform: translateX(-50%);
+  transform-origin: 50% 100%;
+  border-radius: 46% 54% 48% 52% / 14% 10% 86% 88%;
+  background: linear-gradient(
+    180deg,
+    rgba(146, 4, 12, 0.86) 0%,
+    rgba(116, 2, 9, 0.96) 42%,
+    rgba(72, 0, 5, 0.94) 100%
+  );
+  box-shadow:
+    0 0 12px rgba(104, 0, 8, 0.58),
+    inset -3px 0 6px rgba(38, 0, 3, 0.6),
+    inset 2px 0 4px rgba(220, 60, 60, 0.16);
+  transition:
+    height 2s ease,
+    width 2s ease,
+    opacity 0.45s ease;
+}
+
+/* 地上的主血泊：本身就是不规则椭圆，五片瓣再往外摊开 */
+.blood-pool {
+  position: absolute;
+  left: 50%;
+  bottom: -12px;
+  width: 120px;
+  height: 40px;
+  opacity: 0;
+  transform: translateX(-50%) scale(0);
+  transform-origin: 50% 60%;
+  border-radius: 42% 58% 53% 47% / 58% 44% 56% 42%;
+  background: radial-gradient(
+    64% 74% at 46% 34%,
+    rgba(152, 6, 14, 0.96) 0%,
+    rgba(109, 2, 8, 0.92) 48%,
+    rgba(70, 0, 5, 0.42) 78%,
+    rgba(70, 0, 5, 0) 100%
+  );
+  box-shadow:
+    0 0 14px rgba(110, 0, 8, 0.5),
+    inset 0 0 12px rgba(44, 0, 4, 0.72);
+  transition:
+    opacity 3s cubic-bezier(0.25, 1, 0.5, 1),
+    transform 3s cubic-bezier(0.25, 1, 0.5, 1),
+    width 3s cubic-bezier(0.25, 1, 0.5, 1),
+    height 3s cubic-bezier(0.25, 1, 0.5, 1),
+    bottom 3s cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+/* 五片椭圆瓣：每片的圆角比例都不同，边缘才不会像一个规整的圆。
+   它们挂在主血泊内部，主血泊放大时一起跟着摊开。 */
+.blood-lobe {
+  position: absolute;
+  display: block;
+  background: radial-gradient(
+    62% 68% at 42% 32%,
+    rgba(144, 4, 12, 0.94) 0%,
+    rgba(92, 0, 6, 0.88) 62%,
+    rgba(58, 0, 4, 0.1) 100%
+  );
+}
+
+/* 左伸的一瓣 */
+.blood-lobe--a {
+  left: -16%;
+  top: 10%;
+  width: 50%;
+  height: 72%;
+  border-radius: 38% 62% 55% 45% / 62% 38% 62% 38%;
+  transform: rotate(-9deg);
+}
+
+/* 右伸的一瓣 */
+.blood-lobe--b {
+  right: -12%;
+  top: 18%;
+  width: 44%;
+  height: 64%;
+  border-radius: 58% 42% 46% 54% / 44% 58% 42% 56%;
+  transform: rotate(11deg);
+}
+
+/* 正前方的大瓣：摊开的主力 */
+.blood-lobe--c {
+  left: 24%;
+  bottom: -34%;
+  width: 40%;
+  height: 66%;
+  border-radius: 48% 52% 58% 42% / 55% 47% 53% 45%;
+  transform: rotate(-4deg);
+}
+
+/* 右下角的小滩 */
+.blood-lobe--d {
+  right: 18%;
+  bottom: -20%;
+  width: 27%;
+  height: 46%;
+  border-radius: 55% 45% 42% 58% / 40% 62% 38% 60%;
+  transform: rotate(16deg);
+}
+
+/* 靠门缝的一颗溅出来的小血珠 */
+.blood-lobe--e {
+  left: 8%;
+  top: -18%;
+  width: 19%;
+  height: 42%;
+  border-radius: 44% 56% 50% 50% / 60% 42% 58% 40%;
+  transform: rotate(7deg);
+  opacity: 0.82;
+}
+
+/* 阶段 1：门底只有一道暗红细流 */
+body.visual-door-blood.anomaly-stage-1 .blood-drip {
+  opacity: 0.86;
+  width: 30px;
+  height: 20px;
+}
+
+/* 阶段 2：血变粗、淌到地上，摊出一个圆润的小血泊 */
+body.visual-door-blood.anomaly-stage-2 .blood-drip {
+  opacity: 1;
+  width: 40px;
+  height: 80px;
+}
+
+body.visual-door-blood.anomaly-stage-2 .blood-pool {
+  opacity: 0.8;
+  width: 120px;
+  height: 40px;
+  bottom: -12px;
+  transform: translateX(-50%) scale(1);
+}
+
+/* 阶段 3：彻底涌出，血泊放大到铺满门前地面 */
+body.visual-door-blood.anomaly-stage-3 .blood-drip {
+  opacity: 1;
+  width: 60px;
+  height: 120px;
+}
+
+body.visual-door-blood.anomaly-stage-3 .blood-pool {
+  opacity: 1;
+  width: 250px;
+  height: 80px;
+  bottom: -20px;
+  transform: translateX(-50%) scale(1.5);
+}
+
+/* 减弱动效：慢慢摊开也算动画，直接落到该在的尺寸 */
+@media (prefers-reduced-motion: reduce) {
+  .blood-drip,
+  .blood-pool {
+    transition-duration: 0.01ms;
+  }
+}
+
+/* ---------- Day 5 题 10 · iPad 背后的黑影 ---------- */
+body .questionnaire .card {
+  z-index: 1;
+}
+
+.tablet-shadow {
+  position: absolute;
+  left: 50%;
+  top: 47%;
+  width: min(960px, 86vw);
+  height: min(700px, 74vh);
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, -50%) scale(0.92);
+  clip-path: polygon(
+    38% 0%, 62% 0%,
+    65% 10%, 62% 15%,
+    77% 19%, 85% 29%, 89% 100%,
+    11% 100%, 15% 29%, 23% 19%,
+    38% 15%, 35% 10%
+  );
+  background:
+    radial-gradient(58% 44% at 50% 22%, rgba(3, 3, 5, 0.98) 0%, rgba(3, 3, 5, 0.9) 62%, rgba(3, 3, 5, 0) 100%),
+    #030305;
+  filter: blur(3px);
+  /* 剧本要求"点完立刻弹出"：黑影不走淡入，直接出现 */
+  transition: none;
+}
+
+body.visual-tablet-shadow .tablet-shadow {
+  opacity: 0.97;
+  visibility: visible;
+  transform: translate(-50%, -50%) scale(1);
+  animation: tablet-shadow-breathe 1.1s ease-in-out infinite alternate;
+  transition: none;
+}
+
+body.visual-tablet-shadow .questionnaire::before {
+  opacity: 0.25;
+}
+
+@keyframes tablet-shadow-breathe {
+  0% { filter: blur(3px); transform: translate(-50%, -50%) scale(1); }
+  100% { filter: blur(4px); transform: translate(-50%, -50%) scale(1.02); }
+}
+
+.ending.ending--black.ending--typed .ending-line--final {
+  margin-top: 18px;
+  color: #e8b7b7;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.ending.ending--braindead.ending--typed .ending-line--final {
+  color: #c8424c;
+}
+
+.ending.ending--typed .cursor {
+  height: 1em;
+}
+
+@media (max-width: 560px) {
+  body .ending.ending--typed {
+    padding-top: 6vh;
+  }
+
+  .ending.ending--black.ending--typed .ending-text {
+    font-size: 14px;
+    line-height: 1.85;
+  }
+}
+
+/* =========================================================
+   天数过场：开场 / 前一天结束后全黑，居中浮出「第 X 天」
+   ---------------------------------------------------------
+   与 #dialog-screen 同为 100000，但 DOM 写在它后面，盖得住对话；
+   眨眼眼皮 99999、结局遮罩 99999 也在下面。
+   平时 opacity:0 + pointer-events:none，不挡任何点击。
+   ========================================================= */
+#day-transition-overlay {
+  position: fixed;
+  inset: 0;
+  background: #000000;
+  z-index: 100000;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 1s ease;
+}
+
+#day-transition-overlay.show {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 「硬切黑」：从「第 X 天 结束」这块黑屏接过来时，
+   绝不能再走 1s 淡入 —— 那 1 秒里病房会明明白白露在下面。
+   JS 在完成接力的那一帧加上 .is-cut，退场前摘掉，
+   于是"进得瞬间、出得平滑"。 */
+#day-transition-overlay.is-cut {
+  opacity: 1 !important;
+  transition: none !important;
+  pointer-events: auto;
+}
+
+/* 第二道锁：只要 aria-hidden 回到 true，这一层就不许参与布局。
+   JS 收尾时也会写 style.display = "none"，两条一起保证
+   "黑屏只存在它该存在的那 4 秒"，绝不可能盖在新一天的病房上。
+   cleanSlate() 收尾时同样会写 aria-hidden="true"，
+   所以 !important 在这里是对的：内联 display:flex 也压不过它。 */
+#day-transition-overlay[aria-hidden="true"] {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+#day-transition-text {
+  font-family: "SimSun", "宋体", sans-serif;
+  font-size: 32px;
+  color: #ffffff;
+  letter-spacing: 8px;
+  opacity: 0;
+  transform: scale(0.9);
+  /* 不用 all：响应式断点切换时的字号 / 字距变化不该被拖成 1.5 秒动画。 */
+  transition: opacity 1.5s ease, transform 1.5s ease;
+}
+
+#day-transition-overlay.show #day-transition-text {
+  opacity: 1;
+  transform: scale(1);
+}
+
+@media (max-width: 560px) {
+  #day-transition-text {
+    font-size: 26px;
+    letter-spacing: 5px;
+  }
+}
+
+/* =========================================================
+   Day 6 色调：浅红，介于 Day 5 旧褐与 Day 7 血红之间
+   ---------------------------------------------------------
+   冷蓝色的真正来源是后加载的 css/desktop.css 里的 body.day-6：
+     --fx-glow: #e8fbff / --fx-grade: #6f8f9c
+   两个文件里的选择器同为 body.day-6 时，后加载的 desktop.css 赢，
+   所以这里必须用更高特异性的 html body.day-6 覆盖，光靠同权重
+   写在 style.css 里是压不住的。
+   style.css 里那条 sepia(1) ... hue-rotate(-28deg) 属于
+   body.is-ending-red 的结局滤镜，跟 Day 6 环境无关，不要动它。
+
+   这一版把原先"深到发黑"的暗红调浅：grade 换成偏粉的浅红并降低
+   不透明度，shade 的径向边缘从 0.92 降到 0.5，glow 略提亮；
+   整体读起来是墙上蒙了一层淡血色，而不是浸在黑红里。
+   全程不碰 body 的 filter —— body 一旦有 filter，fixed 定位的
+   过场层、眨眼层、问卷层都会错位。
+   Day 1 ~ Day 5 / Day 7 没有任何 day-6 选择器命中，颜色原样不动。
+   ========================================================= */
+html body.day-6 {
+  --fx-glow: #fff0ea;
+  --fx-glow-o: 0.08;
+  --fx-grade: #d2736b;
+  --fx-grade-o: 0.56;
+  --fx-shade:
+    radial-gradient(
+      100% 82% at 50% 44%,
+      rgba(255, 236, 232, 0) 24%,
+      rgba(168, 58, 60, 0.24) 68%,
+      rgba(96, 22, 26, 0.5) 100%
+    ),
+    linear-gradient(180deg, rgba(180, 66, 66, 0.1), rgba(74, 12, 16, 0.26));
+  --fx-grain: 0.24;
+}
+
+/* 淡红暗角：压在四层滤镜(12)之上、问卷(30)与导航(40)之下，
+   所以房间泛红但问卷白底依旧读得清。
+   透明度从原来的 0.34 / 0.62 降到 0.15 上下，multiply 只压边缘、
+   不会把画面重新压成一团黑红。z-index 保持 18，不能放到 50 ——
+   否则遮罩会盖住问卷，iPad 就看不清了。 */
+body.day-6::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 18;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      circle at 50% 46%,
+      transparent 40%,
+      rgba(180, 30, 30, 0.15) 100%
+    ),
+    linear-gradient(180deg, rgba(200, 92, 92, 0.06), rgba(120, 24, 28, 0.1)) !important;
+  mix-blend-mode: multiply;
+  transition: opacity 2s ease;
+}
+
+
+/* =========================================================
+   第 7 天 · 旁观者：巨物压迫（纯 CSS 人影）
+   ---------------------------------------------------------
+   每答一题由 spawnWatcher() 往中视角里插一个 .watcher，
+   共七个，按 watcherPool 顺序：远 → 中 → 近 → 贴脸。
+   体型从 90×240 到 400×800，全部纯 CSS 绘制：
+   本体是圆角矩形，::before 是头，::after 是摊开的肩臂。
+
+   呼吸用 @keyframes breathe 常驻，每只用负 delay 错开相位，
+   不会整齐划一地一起胀缩，看起来才像各自活着的东西。
+   ⚠️ transform 完全交给 breathe 动画，所以居中不能用
+      transform:translateX(-50%) 单独写死 —— 用 --w-x 变量
+      让 0% / 100% 两帧都带上同一位移，中心影才不会跑偏。
+
+   显隐靠 .is-visible：先插 DOM、强制重排、再显示，3 秒浮出来。
+   ⚠️ pointer-events:none —— 巨影再大也不能挡问卷选项；
+      z-index 最高只到 5，问卷(30)永远压在最上层。
+   ========================================================= */
+.watcher {
+  position: absolute;
+  bottom: 25%;
+  z-index: 2;
+  width: 40px;
+  height: 120px;
+  background: #050000;
+  border-radius: 40px 40px 0 0;
+  opacity: 0;
+  transform-origin: 50% 100%;
+  transition: opacity 3s ease;
+  animation: breathe 4s infinite alternate ease-in-out;
+  pointer-events: none;
+  filter: drop-shadow(0 0 22px rgba(0, 0, 0, 0.9));
+}
+
+/* 呼吸：幅度刻意压得很小，慢到要盯一会儿才察觉 */
+@keyframes breathe {
+  0% {
+    transform: translateX(var(--w-x, 0)) translateY(0) scaleX(1) scaleY(1);
+  }
+  100% {
+    transform: translateX(var(--w-x, 0)) translateY(0) scaleX(1.02) scaleY(1.03);
+  }
+}
+
+/* 头：没有五官的圆，悬在肩线之上 */
+.watcher::before {
+  content: "";
+  position: absolute;
+  top: -13%;
+  left: 50%;
+  width: 26%;
+  aspect-ratio: 1 / 1.08;
+  transform: translateX(-50%);
+  background: #050000;
+  border-radius: 50%;
+}
+
+/* 肩臂：往两侧摊开，比本体宽一半 */
+.watcher::after {
+  content: "";
+  position: absolute;
+  top: 14%;
+  left: 50%;
+  width: 150%;
+  height: 54%;
+  transform: translateX(-50%);
+  background: #050000;
+  border-radius: 46% 46% 18% 18% / 24% 24% 8% 8%;
+}
+
+/* 两侧的巨型黑影 */
+.w-left-big {
+  left: -5%;
+  width: 180px;
+  height: 480px;
+  animation-delay: -0.6s;
+}
+.w-right-big {
+  right: -5%;
+  width: 180px;
+  height: 480px;
+  animation-delay: -1.7s;
+}
+
+/* 近景：只露出上半身，模糊一像素表示它离镜头太近 */
+.w-left-close {
+  left: 5%;
+  width: 240px;
+  height: 600px;
+  bottom: 10%;
+  z-index: 5;
+  filter: blur(1px) drop-shadow(0 0 28px rgba(0, 0, 0, 0.95));
+  animation-delay: -2.4s;
+}
+.w-right-close {
+  right: 5%;
+  width: 240px;
+  height: 600px;
+  bottom: 10%;
+  z-index: 5;
+  filter: blur(1px) drop-shadow(0 0 28px rgba(0, 0, 0, 0.95));
+  animation-delay: -3.1s;
+}
+
+/* 远处的小黑影：先出现，退在墙地交界线上 */
+.w-left-far {
+  left: 25%;
+  width: 90px;
+  height: 240px;
+  bottom: 30%;
+  --w-opacity: 0.8;
+  animation-delay: -1.1s;
+}
+.w-right-far {
+  right: 25%;
+  width: 90px;
+  height: 240px;
+  bottom: 30%;
+  --w-opacity: 0.8;
+  animation-delay: -2.8s;
+}
+
+/* iPad 背后的巨大阴影：只露出顶部，z-index 1 留在问卷下面 */
+.w-center-back {
+  left: 50%;
+  transform: translateX(-50%);
+  --w-x: -50%;
+  width: 400px;
+  height: 800px;
+  bottom: 10%;
+  z-index: 1;
+  animation-delay: -0.3s;
+}
+
+/* 左 / 右视角专属巨影：与中视角的 w-left-close / w-right-close 同尺寸，
+   从各自视图的墙面压向镜头。滤镜保留 1px 模糊，近景才有贴脸感；
+   pointer-events 继承 .watcher 的 none，绝不挡住选项和视角按钮。 */
+.w-left-side {
+  left: 10%;
+  width: 220px;
+  height: 650px;
+  bottom: 5%;
+  z-index: 5;
+  filter: blur(1px) drop-shadow(0 0 28px rgba(0, 0, 0, 0.95));
+  animation-delay: -2.0s;
+}
+.w-right-side {
+  right: 10%;
+  width: 220px;
+  height: 650px;
+  bottom: 5%;
+  z-index: 5;
+  filter: blur(1px) drop-shadow(0 0 28px rgba(0, 0, 0, 0.95));
+  animation-delay: -2.7s;
+}
+
+.watcher.is-visible {
+  opacity: var(--w-opacity, 0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .watcher {
+    animation: none;
+    transition-duration: 0.01ms;
+  }
+
+  /* 这些是常驻循环动画：减少动态时全部停住，
+     眨眼 / 打字机等功能仍照常运行，只是不再做视觉位移。 */
+  .clock-face::after,
+  .curtain-fold,
+  .curtain.ghost-behind-curtain::after,
+  .tablet-shadow,
+  .nav-btn--blink,
+  .eyelid {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+  }
+}
