@@ -323,7 +323,9 @@ const ECG_SRC = sounds.ecg;
 
 const bgmEcg = new Audio(ECG_SRC);
 bgmEcg.loop = true;
-bgmEcg.preload = "auto";
+/* 首屏不下载任何音频：交互前浏览器本来就不许出声，
+   提前缓冲只会和 CSS/JS 抢带宽。改为首次点击后 warmAudio() 再 load。 */
+bgmEcg.preload = "none";
 bgmEcg.volume = ECG_BGM_VOLUME;
 
 /* 第 5 天起心跳略微变调（原本挂在 BGM_BY_DAY 上的那份 ecg），
@@ -445,7 +447,7 @@ const CLOCK_BGM_SRC = AUDIO_DIR + "clock_tick.mp3";
 
 const bgmClock = new Audio(CLOCK_BGM_SRC);
 bgmClock.loop = true;
-bgmClock.preload = "auto";
+bgmClock.preload = "none";  // 同心电图：首次交互后才 load，见 warmAudio()
 bgmClock.volume = CLOCK_BGM_VOLUME;
 
 let clockBgmWanted = false;     // 当前是否"应该"在响（跨过自动播放拦截用）
@@ -512,18 +514,18 @@ function bindClockBgmRetry() {
      · volume = 0.5 —— 结局没有别的底噪，可以比白天响一档。
    结局 C（脑死亡）不播这首，只留心电图长鸣（playBraindeadBeep 的合成音）。
 
-   preload 用 auto：这文件近 5MB，用 metadata 的话第一次进结局要现场
-   缓冲，字幕已经开始滚了音乐才起（实测约 1.4s 空窗）。
-   本地 file:// 下 5MB 是毫秒级，直接预载完最稳。
+   加载时机：这文件 1.8MB，绝不能占首屏带宽（脚本一执行就 load 会让
+   网页文字/样式排队等它）。改为首次交互后由 warmAudio() 延后 1.2s
+   再 load：那时页面早已可交互，玩家离结局还有整整七天的题要答，
+   缓冲时间绰绰有余；同时保留 auto + load()，进结局时不会空窗。
    ========================================================= */
 const ENDING_BGM_VOLUME = 0.5;
 const ENDING_BGM_SRC = AUDIO_DIR + "ending_theme.mp3";
 
 const bgmEnding = new Audio(ENDING_BGM_SRC);
 bgmEnding.loop = true;
-bgmEnding.preload = "auto";
+bgmEnding.preload = "none";
 bgmEnding.volume = ENDING_BGM_VOLUME;
-bgmEnding.load();
 
 let endingBgmWanted = false;      // 是否"应该"在响（自动播放被拦时保留意愿）
 let endingBgmRetryBound = false;  // 一次性手势重试只绑一次
@@ -593,8 +595,9 @@ function bindEndingBgmRetry() {
 
 const clampAudioVolume = (v) => Math.max(0, Math.min(1, Number(v) || 0));
 
-/* 启动时一次性建池：preload=auto + load() 才是真预加载，
-   只 new Audio(src) 的话首次 play() 仍会卡在解码上。 */
+/* 启动时只建空池，不下载：preload=none 的 Audio 元素不会发网络请求。
+   真正 load() 放到首次交互的 warmAudio()，避免首屏 3.5MB 音频
+   和 HTML/CSS/JS 抢带宽 —— 交互前浏览器本来也不许出声。 */
 function preloadAudio() {
   Object.keys(sounds).forEach((key) => {
     if (audioPool[key]) return;
@@ -602,8 +605,7 @@ function preloadAudio() {
     const pool = [];
     for (let i = 0; i < CONFIG.soundPoolSize; i += 1) {
       const audio = new Audio(sounds[key]);
-      audio.preload = "auto";
-      audio.load();
+      audio.preload = "none";
       pool.push(audio);
     }
     audioPool[key] = pool;
@@ -613,11 +615,43 @@ function preloadAudio() {
   });
 }
 
+/* 首次交互后分批缓冲音频：先把马上要用的短音效 load 掉，
+   结局曲这种大文件再延后一点，错开打字机的第一批请求。 */
+function warmAudio() {
+  preloadAudio();
+  Object.keys(audioPool).forEach((key) => {
+    audioPool[key].forEach((audio) => {
+      if (audio.preload !== "auto") {
+        audio.preload = "auto";
+        audio.load();
+      }
+    });
+  });
+
+  [bgmEcg, bgmClock].forEach((audio) => {
+    if (audio.preload !== "auto") {
+      audio.preload = "auto";
+      audio.load();
+    }
+  });
+
+  /* 结局 BGM 近 1.8MB：再让出一小段时间，别压住开场对话的打字音。
+     玩到结局还有几十道题，这点延迟完全无感。 */
+  window.setTimeout(() => {
+    if (bgmEnding.preload !== "auto") {
+      bgmEnding.preload = "auto";
+      bgmEnding.load();
+    }
+  }, 1200);
+}
+
 /* 浏览器自动播放策略：用户第一次点击 / 按键前不强行出声。
    解锁时把推迟的 BGM 接上。 */
 function unlockAudio() {
   if (audioUnlocked) return;
   audioUnlocked = true;
+
+  warmAudio();
 
   if (bgmPending) {
     const cfg = bgmPending;
@@ -6605,6 +6639,7 @@ window.HORROR = {
     pools: audioPool,
     playSound,
     preloadAudio,
+    warmAudio,
     unlockAudio,
     startBgm,
     stopBgm,
@@ -6699,7 +6734,8 @@ window.clearWatchers = clearWatchers;
 /* 方位提示层与昏迷层由脚本动态创建：无需改 index.html，
    也不会和 body 上已有的两个伪元素异象抢位置。 */
 ensureAnomalyLayers();
-/* 所有 Audio 实例在这里一次性建好并 load()，第一次敲击不再等解码 */
+/* 只建空 Audio 池（preload=none，零网络请求）。
+   真正的 load() 在玩家第一次交互时由 unlockAudio → warmAudio 触发。 */
 preloadAudio();
 setLights(false);
 state.hIndex = CENTER_H;
