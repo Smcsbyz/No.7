@@ -1,0 +1,449 @@
+/* =========================================================
+   问卷排版层 · 三套方案（只改字，不动场景几何）
+   ---------------------------------------------------------
+   切换方式：改 <body> 上的类名，只需要一个
+     tp-record      方案一 · 公立医院病历风（宋体 / 冷硬 / 编号感）
+     tp-typewriter  方案二 · 老式打字机报告风（等宽 / 机械 / 机密感）
+     tp-modern      方案三 · 现代 iPad 医疗系统风（无衬线 / 精密 / 科技感）
+
+   选择器映射（你给的示例 → 本项目实际 DOM）
+     #question-card        →  .card
+     .question-text        →  .question-text      （同一）
+     .option-btn           →  .option
+     （选项字母）           →  .option-label
+     （选项文字）           →  .option-text
+     （题头 DAY / 进度）    →  .card-head / .progress-text / .card-head-mark
+
+   ⚠️ 颜色全部避开 #000：
+      题干 #333 · 选项 #4a4a4a · 元信息 #74777d · 最深的强调只有 #1a1a1a（打字机 hover）。
+      纯黑在白色屏上会"跳"出来，深灰才像是印在纸上。
+   ========================================================= */
+
+/* =========================================================
+   0. 共用底座（三套方案都吃这一层）
+   ---------------------------------------------------------
+   廉价感基本来自三个地方，这里一次性拆掉：
+     ① 选项的"白底 + 灰边 + 0 1px 投影"  → 投影去掉，边框压细
+     ② 题干居中                          → 左对齐（居中是问卷玩具的语感）
+     ③ 圆圈里 11px 的小 A/B              → Arial 800，字母当锚点
+   ========================================================= */
+
+/* 题头：字号压小、字距拉开，元信息就该退到后面去 */
+.card .progress-text,
+.card .card-head-mark {
+  font-size: 10px;
+  letter-spacing: 0.28em;
+  color: #74777d;
+  font-variant-numeric: tabular-nums;
+}
+
+.card .card-head-mark {
+  color: #9aa0a6;
+  letter-spacing: 0.3em;
+}
+
+.card .progress-line {
+  height: 1px;
+  background: #ebedef;
+}
+
+.card .progress-fill {
+  background: #444;
+}
+
+/* 题干：三套方案只管字体 / 字号 / 字距 / 行高，公共部分在这里 */
+.card .question-text {
+  /* ⚠️ 必须显式 inherit：
+     style.css 里 .question-text 自己写死了 font-family: var(--serif)，
+     不写这一行，方案二/三的字体永远被宋体盖住。 */
+  font-family: inherit;
+  margin: 0 0 34px;
+  min-height: 2.2em;
+  color: #333;
+  text-align: left;
+  text-wrap: pretty;
+  word-break: break-word;
+  font-kerning: normal;
+  text-rendering: optimizeLegibility;
+}
+
+/* 选项列表 */
+.card .options {
+  gap: 10px;
+}
+
+.card .option {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  margin: 0;
+  padding: 17px 20px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  color: #4a4a4a;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  box-shadow: none;
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.card .option:hover {
+  border-color: #9ca3af;
+  background: #f9fafb;
+  color: #333;
+}
+
+.card .option:active {
+  transform: scale(0.996);
+}
+
+.card .option:focus-visible {
+  border-color: #6b7280;
+  box-shadow: 0 0 0 2px rgba(51, 51, 51, 0.08);
+}
+
+.card .option.is-chosen {
+  border-color: #333;
+  background: #f7f7f8;
+  color: #333;
+}
+
+/* 字母：整套界面里唯一"硬"的东西，其余全部放软 */
+.card .option-label {
+  flex: 0 0 auto;
+  display: block;
+  width: 20px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.5;
+  letter-spacing: 0;
+  color: #a8adb4;
+  text-align: left;
+  transition: color 0.2s ease;
+}
+
+.card .option:hover .option-label,
+.card .option.is-chosen .option-label {
+  color: #333;
+}
+
+.card .option-text {
+  flex: 1 1 auto;
+  word-break: break-word;
+  text-wrap: pretty;
+}
+
+/* =========================================================
+   1. 方案一 · 公立医院病历风
+   ---------------------------------------------------------
+   宋体 + 大字号 + 1.95 行高 + 左对齐。
+   字距略微放开，读起来像在念一份打印出来的既往史；
+   选项几乎不带圆角、几乎不带底色，像表格里被圈出来的那一行。
+   表头加一道细底线 —— 和进度条一起构成病历表格那种"双线页眉"。
+   ========================================================= */
+body.tp-record .card {
+  font-family: "SimSun", "Songti SC", "STSong", "Source Han Serif SC",
+    "Noto Serif SC", "宋体", serif;
+}
+
+body.tp-record .card-head {
+  margin-bottom: 26px;
+  padding-bottom: 15px;
+  border-bottom: 1px solid #ececec;
+}
+
+body.tp-record .question-text {
+  font-size: clamp(20px, 2.1vw, 23px);
+  font-weight: 700;
+  color: #333;
+  letter-spacing: 0.06em;
+  line-height: 1.95;
+  margin-bottom: 38px;
+}
+
+body.tp-record .option {
+  font-family: inherit;
+  font-size: 17px;
+  color: #454545;
+  letter-spacing: 0.06em;
+  line-height: 1.85;
+  padding: 16px 20px;
+  border-color: #e8e8e8;
+  border-radius: 4px;
+  background: #fdfdfd;
+}
+
+body.tp-record .option:hover {
+  border-color: #b8b8b8;
+  background: #fbfbfb;
+  color: #333;
+}
+
+body.tp-record .option.is-chosen {
+  border-color: #333;
+  background: #f6f6f6;
+}
+
+/* 字母列：一条竖线，像表格的"项"栏，A/B 永远对齐在同一条线上 */
+body.tp-record .option-label {
+  width: 24px;
+  padding-right: 0;
+  border-right: 1px solid #d9d9d9;
+  font-size: 14px;
+  color: #9a9a9a;
+}
+
+body.tp-record .option:hover .option-label,
+body.tp-record .option.is-chosen .option-label {
+  color: #333;
+  border-right-color: #c9c9c9;
+}
+
+/* =========================================================
+   2. 方案二 · 老式打字机报告风
+   ---------------------------------------------------------
+   西文用 Courier New（真正的等宽），中文交给仿宋 —— 仿宋是油印
+   文件、蜡纸打字的中文形态，和宋体的"试卷感"完全不是一回事。
+   再靠 0.12em 字距把中文压成"一格一格"的机械节奏。
+   字母写成 "A." 的形式，是老式报告里编号条目的样子。
+   ========================================================= */
+body.tp-typewriter .card {
+  font-family: "Courier New", "Consolas", "Menlo", "FangSong", "STFangsong",
+    "仿宋", "SimSun", monospace;
+}
+
+body.tp-typewriter .card-head {
+  margin-bottom: 26px;
+  padding-bottom: 15px;
+  border-bottom: 1px dashed #d8d8d8;
+}
+
+body.tp-typewriter .question-text {
+  font-size: clamp(19px, 1.95vw, 22px);
+  font-weight: 700;
+  color: #333;
+  letter-spacing: 0.12em;
+  line-height: 1.75;
+  margin-bottom: 36px;
+  text-transform: uppercase;
+}
+
+body.tp-typewriter .option {
+  font-family: inherit;
+  font-size: 16px;
+  color: #4a4a4a;
+  letter-spacing: 0.1em;
+  line-height: 1.7;
+  padding: 15px 18px;
+  border-color: #dcdcdc;
+  border-radius: 2px;
+  background: #ffffff;
+}
+
+body.tp-typewriter .option:hover {
+  border-color: #a8adb4;
+  background: #e5e7eb;
+  color: #1a1a1a;
+}
+
+body.tp-typewriter .option.is-chosen {
+  border-color: #333;
+  background: #eef0f2;
+  color: #1a1a1a;
+}
+
+body.tp-typewriter .option-label {
+  width: 26px;
+  font-size: 16px;
+  color: #8a8f96;
+}
+
+body.tp-typewriter .option-label::after {
+  content: ".";
+}
+
+body.tp-typewriter .option:hover .option-label,
+body.tp-typewriter .option.is-chosen .option-label {
+  color: #1a1a1a;
+}
+
+/* =========================================================
+   3. 方案三 · 现代 iPad 医疗系统风
+   ---------------------------------------------------------
+   无衬线 + 600 字重 + 1.55 行高，字距只收 -0.01em。
+   （中文负字距超过 -0.02em 会粘连，"略微收紧"在这里必须收得很克制）
+   选项是浅浅的填充块，字母缩成方角 chip —— 像高端仪器的操作面板。
+   ========================================================= */
+body.tp-modern .card {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Helvetica Neue", "Microsoft YaHei", sans-serif;
+}
+
+body.tp-modern .question-text {
+  font-size: clamp(20px, 2.3vw, 25px);
+  font-weight: 600;
+  color: #333;
+  letter-spacing: -0.01em;
+  line-height: 1.55;
+  margin-bottom: 32px;
+}
+
+body.tp-modern .option {
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 500;
+  color: #4a4a4a;
+  letter-spacing: 0;
+  line-height: 1.55;
+  padding: 16px 18px;
+  border-color: #e5e7eb;
+  border-radius: 10px;
+  background: #f9fafb;
+}
+
+body.tp-modern .option:hover {
+  border-color: #9ca3af;
+  background: #f3f4f6;
+  color: #333;
+}
+
+body.tp-modern .option.is-chosen {
+  border-color: #333;
+  background: #eef0f2;
+}
+
+body.tp-modern .option-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: #eceef2;
+  font-size: 13px;
+  color: #565b63;
+}
+
+body.tp-modern .option:hover .option-label,
+body.tp-modern .option.is-chosen .option-label {
+  background: #e2e5ea;
+  color: #333;
+}
+
+/* =========================================================
+   4. 小屏收口（三套都要，否则 22px + 1.95 行高的题干会顶出卡片）
+   ========================================================= */
+@media (max-width: 560px) {
+  .card .question-text {
+    margin-bottom: 22px;
+    min-height: 0;
+  }
+
+  .card .option {
+    padding: 12px 15px;
+    gap: 13px;
+    font-size: 15px;
+  }
+
+  body.tp-record .question-text {
+    font-size: 18px;
+    line-height: 1.85;
+    letter-spacing: 0.04em;
+  }
+
+  body.tp-record .option {
+    font-size: 16px;
+    line-height: 1.7;
+    padding: 11px 14px;
+  }
+
+  body.tp-record .option-label {
+    width: 20px;
+    font-size: 13px;
+  }
+
+  body.tp-typewriter .question-text {
+    font-size: 17px;
+    line-height: 1.7;
+    letter-spacing: 0.08em;
+  }
+
+  body.tp-typewriter .option {
+    font-size: 15px;
+    letter-spacing: 0.06em;
+  }
+
+  body.tp-typewriter .option-label {
+    width: 22px;
+  }
+
+  body.tp-modern .question-text {
+    font-size: 19px;
+    line-height: 1.55;
+  }
+
+  body.tp-modern .option {
+    font-size: 15px;
+    padding: 13px 14px;
+  }
+
+  body.tp-modern .option-label {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    font-size: 12px;
+  }
+}
+
+/* 矮屏（横屏手机 / 分屏窗口）：只保字号，不保行高 */
+@media (max-height: 560px) {
+  .card .question-text {
+    margin-bottom: 16px;
+    min-height: 0;
+  }
+
+  .card .option {
+    padding: 11px 14px;
+    font-size: 14px;
+  }
+
+  body.tp-record .question-text {
+    font-size: 17px;
+    line-height: 1.6;
+  }
+
+  body.tp-typewriter .question-text {
+    font-size: 16px;
+    line-height: 1.55;
+    letter-spacing: 0.06em;
+  }
+
+  body.tp-modern .question-text {
+    font-size: 18px;
+    line-height: 1.45;
+  }
+}
+
+/* =========================================================
+   5. 关灯后：屏幕是屋里唯一的光源，纸面会更亮
+   ---------------------------------------------------------
+   深灰在 #fff 上的对比度约 12.6:1，比纯黑更不刺眼，
+   但也不会糊成一片 —— 这里只是把元信息再提亮一点，避免完全消失。
+   ========================================================= */
+body.lights-off .card .progress-text,
+body.lights-off .card .card-head-mark {
+  color: #6b7076;
+}

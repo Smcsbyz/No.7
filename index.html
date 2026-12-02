@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>第七病室 · 心理问卷</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- 七天章节：环境配色、护士交班、日间过场、结局色调 -->
+  <link rel="stylesheet" href="css/desktop.css" />
+  <!-- 问卷排版：三套方案，改 body 上的 tp-record / tp-typewriter / tp-modern 即可切换 -->
+  <link rel="stylesheet" href="css/typography.css" />
+</head>
+<body class="view-center is-briefing tp-record">
+
+  <!-- =========================================================
+       环境滤镜：四层固定薄膜，全部 pointer-events:none
+       ---------------------------------------------------------
+       整个房间共用一条色彩管线，JS 只切 body.day-N，
+       css/desktop.css 里每天给这四个变量赋值：
+         .fx-glow   过曝（screen）      —— 第 1 天的"纯白"
+         .fx-grade  色相（color）       —— 冷蓝 / 病态绿 / 血红
+         .fx-shade  压暗 + 暗角（multiply）
+         .fx-grain  颗粒与扫描线（multiply）
+       问卷（z 30）、视角按钮（z 40）在它们之上，永远保持清晰。
+       ========================================================= -->
+  <div class="fx-glow" aria-hidden="true"></div>
+  <div class="fx-grade" aria-hidden="true"></div>
+  <div class="fx-shade" aria-hidden="true"></div>
+  <div class="fx-grain" aria-hidden="true"></div>
+
+  <!-- =========================================================
+       全景场景：两层原生滚动（没有一行 JS 动画参与平移）
+       ---------------------------------------------------------
+       #scroll-container（纵向滚动，scroll-snap-type: y mandatory）
+         ├─ 第一屏 .scroll-row
+         │    └─ #horizontal-scroll（横向滚动，scroll-snap-type: x mandatory）
+         │         ├─ #view-left    窗户
+         │         ├─ #view-center  病床（问卷所在）
+         │         └─ #view-right   门
+         └─ 第二屏 #view-up.scroll-row  天花板（拉线灯）
+
+       左右 = 横向容器滚一屏，抬头 = 纵向容器滚一屏。
+       两条轴都交给浏览器合成器：惯性、吸附、60/120fps 全是原生的。
+       JS 只调用 scrollTo() 并同步状态，不写 transform / transition。
+       两层共用一套灯光状态：body.lights-off
+       ========================================================= -->
+  <div id="scroll-container" class="scroll-container room-world">
+
+    <!-- ---------- 第一屏：横向滚三屏（左 / 中 / 右） ---------- -->
+    <div class="scroll-row">
+    <div id="horizontal-scroll" class="scroll-track">
+
+      <!-- Day 7 旁观者：下面三个 .scene-view 会在答题时由 spawnWatcher()
+           动态追加 .watcher（p1~p5 共五个，纯 CSS 人影，pointer-events:none），
+           所以这里不写死 DOM。位置与清场都由 script.js 管。 -->
+
+      <!-- ---------- 左：窗户 ---------- -->
+      <section id="view-left" class="scene-view" aria-label="左侧 窗户">
+        <div class="wall"></div>
+        <div class="floor"></div>
+
+        <div class="window clickable-item" id="window" data-item="window"
+             role="button" tabindex="0" aria-label="窗户：看一眼外面">
+          <div class="window-frame">
+            <!-- 窗外惨白的光（外套一层雾面玻璃）
+                 ---------------------------------------------------------
+                 玻璃里嵌着"窗外的人影" .window-ghost：
+                 平时 opacity:0 彻底隐身，只有左侧窗户那桩异象会把它唤醒。
+                 三档全部由 body 上的 .anomaly-stage-1/2/3 驱动 ——
+                 一阶模糊半透明，二阶变清楚并靠近，三阶贴死玻璃、大得填满窗。
+                 头 + 躯干 + 四肢全是 CSS 拼的（和异象里那尊"男厕标识"
+                 小人同一套结构），没有图片、没有 SVG、没有五官。 -->
+            <div class="window-glass">
+              <span class="passer"></span>
+              <div class="window-ghost" id="window-ghost" aria-hidden="true">
+                <div class="ghost-head"></div>
+                <div class="ghost-body">
+                  <span class="ghost-torso"></span>
+                  <span class="ghost-arm-l"></span>
+                  <span class="ghost-arm-r"></span>
+                  <span class="ghost-leg-l"></span>
+                  <span class="ghost-leg-r"></span>
+                </div>
+              </div>
+            </div>
+            <!-- 十字窗棂 -->
+            <div class="window-cross-h"></div>
+            <div class="window-cross-v"></div>
+            <span class="window-latch"></span>
+          </div>
+          <div class="window-sill"></div>
+        </div>
+
+        <!-- 窗帘杆 -->
+        <div class="curtain-rod"></div>
+
+        <!-- 左侧窗帘 -->
+        <div class="curtain curtain-left">
+          <div class="curtain-fold"></div>
+        </div>
+
+        <!-- 右侧窗帘 -->
+        <div class="curtain curtain-right">
+          <div class="curtain-fold"></div>
+        </div>
+
+        <!-- 窗边床头柜：立在墙地交界线上，柜角压在右帘下摆前面 -->
+        <div class="nightstand clickable-item" data-item="nightstand"
+             role="button" tabindex="0" aria-label="床头柜">
+          <div class="drawer"></div>
+          <div class="drawer-handle"></div>
+        </div>
+
+        <p class="scene-tag">窗</p>
+      </section>
+
+      <!-- ---------- 中：病床 ---------- -->
+      <section id="view-center" class="scene-view" aria-label="中间 病床">
+        <div class="wall"></div>
+        <div class="floor"></div>
+
+        <!-- 墙上挂钟：挂在床头上方，低于 iPad 层，永远压在问卷背后 -->
+        <div class="wall-clock clickable-item" data-item="clock"
+             role="button" tabindex="0" aria-label="墙上的挂钟">
+          <div class="clock-face">
+            <div class="clock-hand hour-hand"></div>
+            <div class="clock-hand minute-hand"></div>
+            <div class="clock-center"></div>
+          </div>
+        </div>
+
+        <div class="bed">
+          <span class="bed-head"></span>
+          <span class="bed-pillow"></span>
+          <span class="bed-rail bed-rail--l"></span>
+          <span class="bed-rail bed-rail--r"></span>
+          <span class="bed-frame"></span>
+        </div>
+        <p class="scene-tag">床</p>
+      </section>
+
+      <!-- ---------- 右：门 ---------- -->
+      <section id="view-right" class="scene-view" aria-label="右侧 门">
+        <div class="wall"></div>
+        <div class="floor"></div>
+
+        <div class="doorway">
+          <div class="door-slot">
+            <div class="doorway-dark"></div>
+            <div class="door clickable-item" id="door" data-item="door"
+                 role="button" tabindex="0" aria-label="病房的门">
+              <span class="door-panel"></span>
+              <span class="door-handle"></span>
+            </div>
+          </div>
+          <div class="door-frame"></div>
+        </div>
+
+        <!-- 门左侧的储物柜：铁皮柜身，站在地面上 -->
+        <div class="hospital-locker clickable-item" data-item="locker"
+             role="button" tabindex="0" aria-label="铁皮储物柜">
+          <div class="locker-door"></div>
+          <div class="locker-vent"></div>
+        </div>
+
+        <!-- 门右侧墙上的病例纸：纯 CSS 绘制，没有图片 -->
+        <div class="wall-paper clickable-item" id="item-paper" data-item="paper"
+             role="button" tabindex="0" aria-label="墙上的病例纸">
+          <span class="paper-title">病 例</span>
+        </div>
+
+        <div class="ghost" id="right-ghost"></div>
+
+        <p class="scene-tag">门</p>
+      </section>
+
+    </div>
+    </div>
+
+    <!-- ---------- 第二屏：天花板（拉线灯） ----------
+         纵向滚一屏它就落进画面，拉线灯结构不变。 -->
+    <section id="view-up" class="scene-view scroll-row" aria-label="上方 天花板">
+      <div class="ceiling-light" id="ceiling-light">
+        <div class="light-bulb"></div>
+        <div class="pull-cord" id="pullCord" role="button" tabindex="0"
+             aria-label="拉一下灯绳：开灯 / 关灯">
+          <div class="pull-ring"></div>
+        </div>
+      </div>
+
+      <p class="scene-tag">顶</p>
+    </section>
+
+  </div>
+
+  <!-- =========================================================
+       问卷层：独立固定层，只在水平位置=中间且没抬头时可见
+       关灯后它是画面里唯一的光源，所以不在 #scroll-container 里
+       ========================================================= -->
+  <div class="questionnaire" id="questionnaire">
+    <!-- iPad 外壳永远常驻：外壳是 .card，只有里面的 #question-content
+         会在切题时淡出 / 淡入。卡头（DAY / 进度）也留在外层，
+         不跟着闪 —— 玩家看到的永远是同一块平板，只换屏上的字。 -->
+    <section id="question-card" class="card">
+      <header class="card-head">
+        <span id="day-badge" class="day-badge">DAY 01</span>
+        <span id="progress" class="progress-text">01 / 03</span>
+        <span class="progress-line"><i id="progress-fill" class="progress-fill"></i></span>
+        <span class="card-head-mark">PSY-07</span>
+      </header>
+
+      <!-- 切题动画的唯一作用对象：题干 + 选项。
+           绝不能把淡出类加到外面的 .card / .questionnaire 上。 -->
+      <div id="question-content" class="question-content">
+        <h1 id="question-text" class="question-text"></h1>
+        <div id="options" class="options"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- =========================================================
+       底部视角控件：两排布局
+       ---------------------------------------------------------
+       上排：眨眼（纯 CSS 画的眼睛，第 3 天起出现）
+       下排：◀ 左 ｜ ▲/▼ 上/下 ｜ ▶ 右
+       ---------------------------------------------------------
+       眨眼必须落在"向上"的正上方：
+         · 两排都居中（align-items:center）
+         · 下排三颗按钮等宽、等间距，中间那颗的中心就是整组中心
+         · 所以上排单独一颗居中 = 正中落在下排的"向上"上
+       两排都留在同一个 .nav-arrows 里：is-ending / 过场时一起隐藏，
+       不用再给第二排单独写一套显隐。
+       ---------------------------------------------------------
+       三角形全部由 CSS 的 border 画（.triangle + .tri-left/up/right），
+       按钮里不放任何 ◀ ▲ ▶ 字符：字符的字形宽高随字体走，
+       三个按钮永远对不齐，而且不同系统渲染出来还不一样。
+       ========================================================= -->
+  <nav class="nav-arrows" aria-label="视角切换">
+    <!-- 第一排：眨眼。对齐下排的"向上" -->
+    <div class="nav-row nav-row--top">
+      <!-- 眨眼：第 3 天起才出现（body.can-blink 打开）。
+           眼睛是纯 CSS 画的（椭圆 + 瞳孔），没有 emoji —— emoji 的观感
+           跟着系统和字体走，和这套冷调界面完全不搭。 -->
+      <button id="blink-btn" class="nav-btn nav-btn--blink" type="button"
+              aria-label="眨眼" title="眨眼：闭上眼，再看一次">
+        <span class="eye" aria-hidden="true"><i class="eye-pupil"></i></span>
+      </button>
+    </div>
+
+    <!-- 第二排：左 / 上(下) / 右 -->
+    <div class="nav-row nav-row--bottom">
+      <button id="nav-left" class="nav-btn" type="button" aria-label="向左看">
+        <span class="triangle tri-left" aria-hidden="true"></span>
+      </button>
+      <button id="nav-up" class="nav-btn nav-btn--up" type="button"
+              aria-label="向上看（天花板）" aria-pressed="false" title="向上看">
+        <span class="triangle tri-up" aria-hidden="true"></span>
+      </button>
+      <button id="nav-right" class="nav-btn" type="button" aria-label="向右看">
+        <span class="triangle tri-right" aria-hidden="true"></span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- =========================================================
+       日间过渡：全黑一屏，"第 X 天结束 / 熄灯"，2 秒后自动进下一天
+       ========================================================= -->
+  <section id="interlude" class="interlude" aria-live="polite" aria-hidden="true">
+    <p id="interlude-num" class="interlude-num">DAY 01 / 07</p>
+    <p id="interlude-text" class="interlude-text">第 1 天 结束</p>
+    <p class="interlude-sub">熄 灯</p>
+  </section>
+
+  <!-- =========================================================
+       结局层（默认隐藏）
+       ending--black / ending--white 两种色调由 JS 切换
+       ========================================================= -->
+  <section id="ending" class="ending ending--white" aria-live="polite">
+    <p id="ending-day" class="ending-day">DAY 07</p>
+    <h2 id="ending-title" class="ending-title"></h2>
+    <!-- 结局正文容器：playEndingText() 逐行往这里追加 .ending-line，
+         每行复用聊天界面的 typeWriter（.typed-text + .cursor）。 -->
+    <div id="ending-text-container" class="ending-text"></div>
+    <p id="ending-meta" class="ending-meta"></p>
+    <button id="restart" class="ending-btn" type="button">重新开始</button>
+  </section>
+
+  <!-- =========================================================
+       眨眼层：上下两层眼皮，各占半屏，靠 scaleY 合拢。
+       pointer-events:none 必须有 —— 它盖在整个界面上，
+       一旦能接事件，眨眼的那 0.2 秒里所有点击都会落空。
+       ========================================================= -->
+  <div id="blink-overlay" class="blink-overlay" aria-hidden="true">
+    <div class="eyelid eyelid--top"></div>
+    <div class="eyelid eyelid--bottom"></div>
+  </div>
+
+  <!-- 眨眼之后的一句旁白（眨眼失效时才有话） -->
+  <p id="blink-note" class="blink-note" aria-live="polite"></p>
+
+  <!-- =========================================================
+       全屏心电图聊天：取代原来的护士弹窗
+       ---------------------------------------------------------
+       z-index 100000，压在病房、平板、结局、眼皮之上。
+       逐条浮现护士与"我"的对话；播完点"继续"才回病房。
+       ========================================================= -->
+  <div id="dialog-screen" class="dialog-screen" role="dialog"
+       aria-modal="true" aria-label="值班护士交班记录">
+    <!-- 心电图背景：每条线放两份 SVG，translateX(-50%) 才能无缝循环 -->
+    <div class="ekg-bg" aria-hidden="true">
+      <div class="ekg-line">
+        <svg viewBox="0 0 1000 100" preserveAspectRatio="none"><path d="M0,50 L200,50 L210,40 L220,60 L230,50 L400,50 L410,20 L420,80 L430,50 L600,50 L610,45 L620,55 L630,50 L1000,50" vector-effect="non-scaling-stroke" /></svg>
+        <svg viewBox="0 0 1000 100" preserveAspectRatio="none"><path d="M0,50 L200,50 L210,40 L220,60 L230,50 L400,50 L410,20 L420,80 L430,50 L600,50 L610,45 L620,55 L630,50 L1000,50" vector-effect="non-scaling-stroke" /></svg>
+      </div>
+      <div class="ekg-line ekg-line-2">
+        <svg viewBox="0 0 1000 100" preserveAspectRatio="none"><path d="M0,50 L200,50 L210,40 L220,60 L230,50 L400,50 L410,20 L420,80 L430,50 L600,50 L610,45 L620,55 L630,50 L1000,50" vector-effect="non-scaling-stroke" /></svg>
+        <svg viewBox="0 0 1000 100" preserveAspectRatio="none"><path d="M0,50 L200,50 L210,40 L220,60 L230,50 L400,50 L410,20 L420,80 L430,50 L600,50 L610,45 L620,55 L630,50 L1000,50" vector-effect="non-scaling-stroke" /></svg>
+      </div>
+    </div>
+
+    <header class="dialog-head">
+      <!-- 开场（Prologue）时是 DAY 00；进第 1 天后由 JS 改写为 DAY 01。
+           只保留「DAY NN」，不再拼 "· 入院观察" 之类的副标题。 -->
+      <span id="dialog-day" class="dialog-day">DAY 00</span>
+      <button id="dialog-skip" class="dialog-skip" type="button">跳过</button>
+    </header>
+
+    <div id="chat-container" class="chat-container" aria-live="polite"></div>
+
+    <!-- 继续按钮：打字过程中隐藏，一条打完才出现；最后一条点它才关屏 -->
+    <div class="dialog-footer">
+      <button id="btn-dialog-next" class="next-btn" type="button" style="display: none;">继 续</button>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       物品独白字幕：点场景里的物件时从底部浮出，几秒后自己散掉。
+       pointer-events:none，永远不抢视角按钮与问卷的点击。
+       ========================================================= -->
+  <div id="subtitle-box" role="status" aria-live="polite"></div>
+
+  <!-- =========================================================
+       天数过场：开场旁白播完 / 前一天问卷结束后全黑，
+       居中显示「第 X 天」，停留数秒再淡出，随后才进当天的交班。
+       z-index 与 #dialog-screen 同级，但写在它后面，所以盖得住对话。
+       ========================================================= -->
+  <div id="day-transition-overlay" aria-hidden="true">
+    <h1 id="day-transition-text">第 1 天</h1>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
